@@ -1,0 +1,798 @@
+import Mathlib
+import Definitions.Def_PrefixVR_Variation
+import Definitions.Def_PrefixVR_prefixGrad
+import Definitions.Def_PrefixVR_step
+import Definitions.Def_PrefixVR_Sample
+import Definitions.Def_PrefixVR_run
+
+namespace PVRAux
+open Finset
+
+/-! ### Averages over finite products -/
+
+noncomputable def EE {α : Type*} [Fintype α] (F : α → ℝ) : ℝ :=
+  (Fintype.card α : ℝ)⁻¹ * ∑ a, F a
+
+lemma EE_mono {α : Type*} [Fintype α] {F G : α → ℝ} (h : ∀ a, F a ≤ G a) : EE F ≤ EE G :=
+  mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun a _ => h a) (by positivity)
+
+lemma EE_nonneg {α : Type*} [Fintype α] {F : α → ℝ} (h : ∀ a, 0 ≤ F a) : 0 ≤ EE F :=
+  mul_nonneg (by positivity) (Finset.sum_nonneg fun a _ => h a)
+
+lemma EE_add {α : Type*} [Fintype α] (F G : α → ℝ) :
+    EE (fun a => F a + G a) = EE F + EE G := by
+  simp [EE, Finset.sum_add_distrib, mul_add]
+
+lemma EE_sub {α : Type*} [Fintype α] (F G : α → ℝ) :
+    EE (fun a => F a - G a) = EE F - EE G := by
+  simp [EE, Finset.sum_sub_distrib, mul_sub]
+
+lemma EE_mul {α : Type*} [Fintype α] (c : ℝ) (F : α → ℝ) :
+    EE (fun a => c * F a) = c * EE F := by
+  simp only [EE, ← Finset.mul_sum]; ring
+
+lemma EE_const {α : Type*} [Fintype α] [Nonempty α] (c : ℝ) :
+    EE (fun _ : α => c) = c := by
+  have : (Fintype.card α : ℝ) ≠ 0 := by exact_mod_cast Fintype.card_ne_zero
+  simp [EE]
+
+section pi
+variable {β ι : Type*} [DecidableEq ι] {D : ι → Type*}
+
+def upd (ω : β × ((k : ι) → D k)) (k : ι) (d : D k) : β × ((k : ι) → D k) :=
+  (ω.1, Function.update ω.2 k d)
+
+lemma sum_upd [Fintype β] [Fintype ι] [∀ k, Fintype (D k)] (k : ι)
+    (F : β × ((k : ι) → D k) → ℝ) :
+    ∑ ω, ∑ d : D k, F (upd ω k d) = (Fintype.card (D k) : ℝ) * ∑ ω, F ω := by
+  have hinv : Function.Involutive
+      (fun p : (β × ((k : ι) → D k)) × D k => (upd p.1 k p.2, p.1.2 k)) := by
+    rintro ⟨⟨a, w⟩, d⟩
+    simp [upd]
+  have h1 := Equiv.sum_comp hinv.toPerm (fun p : (β × ((k : ι) → D k)) × D k => F p.1)
+  simp only [Function.Involutive.coe_toPerm] at h1
+  rw [Fintype.sum_prod_type (fun p : (β × ((k : ι) → D k)) × D k => F (upd p.1 k p.2)),
+    Fintype.sum_prod_type (fun p : (β × ((k : ι) → D k)) × D k => F p.1)] at h1
+  rw [h1, Finset.mul_sum]
+  simp
+
+variable {H : Type*} [NormedAddCommGroup H] [InnerProductSpace ℝ H]
+
+lemma one_step [Fintype β] [Fintype ι] [∀ k, Fintype (D k)] [∀ k, Nonempty (D k)] (k : ι)
+    (X ξ : β × ((k : ι) → D k) → H) (B : β × ((k : ι) → D k) → ℝ)
+    (hX : ∀ ω d, X (upd ω k d) = X ω)
+    (h0 : ∀ ω, ∑ d, ξ (upd ω k d) = 0)
+    (h2 : ∀ ω, ∑ d, ‖ξ (upd ω k d)‖ ^ 2 ≤ (Fintype.card (D k) : ℝ) * B ω) :
+    EE (fun ω => ‖X ω + ξ ω‖ ^ 2) ≤ EE (fun ω => ‖X ω‖ ^ 2) + EE B := by
+  have hc : (0 : ℝ) < Fintype.card (D k) := by exact_mod_cast Fintype.card_pos
+  rw [← EE_add]
+  unfold EE
+  refine mul_le_mul_of_nonneg_left ?_ (by positivity)
+  refine le_of_mul_le_mul_left ?_ hc
+  rw [← sum_upd k, Finset.mul_sum]
+  refine Finset.sum_le_sum fun ω _ => ?_
+  have e : ∀ d, ‖X (upd ω k d) + ξ (upd ω k d)‖ ^ 2
+      = ‖X ω‖ ^ 2 + 2 * inner ℝ (X ω) (ξ (upd ω k d)) + ‖ξ (upd ω k d)‖ ^ 2 := by
+    intro d; rw [hX, norm_add_sq_real]
+  simp only [e, Finset.sum_add_distrib, ← Finset.mul_sum, ← inner_sum, h0, inner_zero_right]
+  have := h2 ω
+  simp only [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  linarith
+
+end pi
+
+section batch
+variable {H : Type*} [NormedAddCommGroup H] [InnerProductSpace ℝ H]
+
+/-- second moment of a sum of independent centred uniform draws -/
+lemma batch {α : Type*} [Fintype α] [Nonempty α] (b : ℕ) (ζ : α → H) (h0 : ∑ a, ζ a = 0)
+    (B : ℝ) (hB : ∑ a, ‖ζ a‖ ^ 2 ≤ (Fintype.card α : ℝ) * B) :
+    ∑ J : Fin b → α, ‖∑ l, ζ (J l)‖ ^ 2 ≤ (Fintype.card (Fin b → α) : ℝ) * (b * B) := by
+  have key : ∀ s : Finset (Fin b),
+      EE (fun ω : Unit × ((_ : Fin b) → α) => ‖∑ l ∈ s, ζ (ω.2 l)‖ ^ 2) ≤ s.card * B := by
+    intro s
+    induction s using Finset.induction_on with
+    | empty => simp [EE]
+    | insert a s ha ih =>
+      have := one_step (β := Unit) (D := fun _ : Fin b => α) a
+        (fun ω => ∑ l ∈ s, ζ (ω.2 l)) (fun ω => ζ (ω.2 a)) (fun _ => B)
+        (by
+          intro ω d
+          refine Finset.sum_congr rfl fun l hl => ?_
+          have : l ≠ a := fun h => ha (h ▸ hl)
+          simp [upd, this])
+        (by intro ω; simpa [upd] using h0)
+        (by intro ω; simpa [upd] using hB)
+      rw [EE_const] at this
+      simp only [Finset.sum_insert ha, Finset.card_insert_of_notMem ha]
+      push_cast
+      simp only [add_comm (ζ _)]
+      linarith
+  have h := key Finset.univ
+  have hc : (0 : ℝ) < Fintype.card (Fin b → α) := by exact_mod_cast Fintype.card_pos
+  simp only [EE, Fintype.sum_prod_type, Fintype.card_prod, Fintype.card_unit, one_mul,
+    Finset.univ_unique, Finset.sum_singleton, Finset.card_univ, Fintype.card_fin] at h
+  rwa [inv_mul_le_iff₀ hc] at h
+
+/-- the variance is at most the second moment about any point -/
+lemma var_le {α : Type*} [Fintype α] [Nonempty α] (z : α → H) (c : H) :
+    ∑ a, ‖z a - (Fintype.card α : ℝ)⁻¹ • ∑ a', z a'‖ ^ 2 ≤ ∑ a, ‖z a - c‖ ^ 2 := by
+  set m := (Fintype.card α : ℝ)⁻¹ • ∑ a', z a' with hm
+  have hc : (Fintype.card α : ℝ) ≠ 0 := by exact_mod_cast Fintype.card_ne_zero
+  have h0 : ∑ a, (z a - m) = 0 := by
+    rw [Finset.sum_sub_distrib, Finset.sum_const, Finset.card_univ, ← Nat.cast_smul_eq_nsmul ℝ,
+      hm, smul_inv_smul₀ hc, sub_self]
+  have e : ∀ a, ‖z a - c‖ ^ 2
+      = ‖z a - m‖ ^ 2 + 2 * inner ℝ (z a - m) (m - c) + ‖m - c‖ ^ 2 := by
+    intro a; rw [← norm_add_sq_real]; congr 2; abel
+  simp only [e, Finset.sum_add_distrib, ← Finset.mul_sum, ← sum_inner, h0, inner_zero_left]
+  have : 0 ≤ ∑ _a : α, ‖m - c‖ ^ 2 := Finset.sum_nonneg fun _ _ => by positivity
+  linarith
+
+lemma centred {α : Type*} [Fintype α] [Nonempty α] (z : α → H) :
+    ∑ a, (z a - (Fintype.card α : ℝ)⁻¹ • ∑ a', z a') = 0 := by
+  have hc : (Fintype.card α : ℝ) ≠ 0 := by exact_mod_cast Fintype.card_ne_zero
+  rw [Finset.sum_sub_distrib, Finset.sum_const, Finset.card_univ, ← Nat.cast_smul_eq_nsmul ℝ,
+      smul_inv_smul₀ hc, sub_self]
+
+end batch
+
+/-! ### The output index -/
+
+lemma EE_tau {T : ℕ} {W : Type*} [Fintype W] (hT : 1 ≤ T)
+    (G : Fin T → Fin T × W → ℝ) (hG : ∀ k a w, G k (a, w) = G k (k, w)) :
+    EE (fun ω : Fin T × W => G ω.1 ω) = (T : ℝ)⁻¹ * ∑ k, EE (G k) := by
+  have hT' : (T : ℝ) ≠ 0 := by positivity
+  simp only [EE, ← Finset.mul_sum, Fintype.sum_prod_type]
+  have : ∀ k : Fin T, ∑ a : Fin T, ∑ w : W, G k (a, w) = T * ∑ w, G k (k, w) := by
+    intro k
+    simp only [hG k]
+    simp [Finset.mul_sum]
+  simp only [this, ← Finset.mul_sum]
+  field_simp
+
+/-! ### The finite window -/
+
+lemma cyclePos_eq (q s m : ℕ) (h1 : 1 ≤ m) (h2 : m ≤ q) :
+    PrefixVR.cyclePos q (s * q + m) = m := by
+  unfold PrefixVR.cyclePos
+  have : (s * q + m - 1) / q = s := by
+    rw [show s * q + m - 1 = (m - 1) + s * q by omega, Nat.add_mul_div_right _ _ (by omega),
+      Nat.div_eq_of_lt (by omega)]
+    simp
+  rw [this]; omega
+
+lemma exists_cycle (q t : ℕ) (hq : 1 ≤ q) (ht : 1 ≤ t) :
+    ∃ s m, 1 ≤ m ∧ m ≤ q ∧ t = s * q + m := by
+  refine ⟨(t - 1) / q, (t - 1) % q + 1, by omega, ?_, ?_⟩
+  · have := Nat.mod_lt (t - 1) (show q > 0 by omega); omega
+  · have := Nat.div_add_mod (t - 1) q
+    rw [mul_comm] at this; omega
+
+lemma sum_shift_le (S : ℕ → ℝ) (hS : ∀ u, 0 ≤ S u) (a t N : ℕ) (ha : 1 ≤ a) (hN : t ≤ a + N) :
+    ∑ u ∈ Icc a (t - 1), S u ≤ ∑ j ∈ Icc 1 N, (if j < t then S (t - j) else 0) := by
+  have h1 : ∑ u ∈ Icc a (t - 1), S u
+      = ∑ j ∈ (Icc a (t - 1)).image (fun u => t - u), (if j < t then S (t - j) else 0) := by
+    rw [Finset.sum_image]
+    · refine Finset.sum_congr rfl fun u hu => ?_
+      rw [Finset.mem_Icc] at hu
+      rw [if_pos (by omega)]; congr 1; omega
+    · intro u hu v hv h
+      simp only [Finset.coe_Icc, Set.mem_Icc] at hu hv
+      simp only at h
+      omega
+  rw [h1]
+  refine Finset.sum_le_sum_of_subset_of_nonneg ?_ ?_
+  · intro j hj
+    simp only [Finset.mem_image, Finset.mem_Icc] at hj ⊢
+    omega
+  · intro j _ _; split_ifs; exacts [hS _, le_rfl]
+
+lemma sum_delay_le (S : ℕ → ℝ) (hS : ∀ u, 0 ≤ S u) (j T : ℕ) :
+    ∑ t ∈ Icc 1 T, (if j < t then S (t - j) else 0) ≤ ∑ u ∈ Icc 1 T, S u := by
+  rw [← Finset.sum_filter]
+  have h1 : ∑ t ∈ (Icc 1 T).filter (fun t => j < t), S (t - j)
+      = ∑ u ∈ ((Icc 1 T).filter (fun t => j < t)).image (fun t => t - j), S u := by
+    rw [Finset.sum_image]
+    intro u hu v hv h
+    simp only [Finset.coe_filter, Finset.mem_Icc, Set.mem_ofPred_eq] at hu hv
+    simp only at h
+    omega
+  rw [h1]
+  refine Finset.sum_le_sum_of_subset_of_nonneg ?_ fun _ _ _ => hS _
+  intro u hu
+  simp only [Finset.mem_image, Finset.mem_filter, Finset.mem_Icc] at hu ⊢
+  omega
+
+lemma window_sum (N T : ℕ) (c : ℝ) (hc : 0 ≤ c) (S V : ℕ → ℝ) (hS : ∀ u, 0 ≤ S u)
+    (hV : ∀ t, 1 ≤ t → t ≤ T → V t ≤ c * ∑ j ∈ Icc 1 N, (if j < t then S (t - j) else 0)) :
+    ∑ t ∈ Icc 1 T, V t ≤ N * c * ∑ t ∈ Icc 1 T, S t := by
+  calc ∑ t ∈ Icc 1 T, V t
+      ≤ ∑ t ∈ Icc 1 T, c * ∑ j ∈ Icc 1 N, (if j < t then S (t - j) else 0) :=
+        Finset.sum_le_sum fun t ht => by
+          rw [Finset.mem_Icc] at ht; exact hV t ht.1 ht.2
+    _ = c * ∑ j ∈ Icc 1 N, ∑ t ∈ Icc 1 T, (if j < t then S (t - j) else 0) := by
+        rw [← Finset.mul_sum, Finset.sum_comm]
+    _ ≤ c * ∑ j ∈ Icc 1 N, ∑ t ∈ Icc 1 T, S t :=
+        mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun j _ => sum_delay_le S hS j T) hc
+    _ = N * c * ∑ t ∈ Icc 1 T, S t := by simp; ring
+
+lemma window_A (q T : ℕ) (c : ℝ) (S A : ℕ → ℝ) (hc : 0 ≤ c) (hS : ∀ u, 0 ≤ S u)
+    (hA1 : ∀ s, s * q + 1 ≤ T → A (s * q + 1) ≤ 0)
+    (hA : ∀ s m, 1 ≤ m → m < q → s * q + m + 1 ≤ T →
+      A (s * q + m + 1) ≤ A (s * q + m) + c * S (s * q + m + 1))
+    (s m : ℕ) (h1 : 1 ≤ m) (h2 : m ≤ q) (h3 : s * q + m ≤ T) :
+    A (s * q + m) ≤ c * ∑ u ∈ Icc (s * q + 1) (s * q + m), S u := by
+  induction m, h1 using Nat.le_induction with
+  | base =>
+    refine (hA1 s h3).trans (mul_nonneg hc (Finset.sum_nonneg fun _ _ => hS _))
+  | succ m hm ih =>
+    have := ih (by omega) (by omega)
+    have h4 := hA s m hm (by omega) (by omega)
+    rw [← add_assoc, Finset.sum_Icc_succ_top (by omega), mul_add]
+    linarith
+
+lemma window_V (q T : ℕ) (hq : 1 ≤ q) (c : ℝ) (S A V : ℕ → ℝ) (hc : 0 ≤ c) (hS : ∀ u, 0 ≤ S u)
+    (hA1 : ∀ s, s * q + 1 ≤ T → A (s * q + 1) ≤ 0)
+    (hA : ∀ s m, 1 ≤ m → m < q → s * q + m + 1 ≤ T →
+      A (s * q + m + 1) ≤ A (s * q + m) + c * S (s * q + m + 1))
+    (hV1 : V 1 ≤ 0)
+    (hV : ∀ s m, 1 ≤ m → m < q → s * q + m ≤ T →
+      V (s * q + m + 1) ≤ V (s * q + m) + c * S (s * q + m))
+    (hVq : ∀ s, s * q + q ≤ T → V (s * q + q + 1) ≤ A (s * q + q))
+    (t : ℕ) (h1 : 1 ≤ t) (h2 : t ≤ T + 1) :
+    V t ≤ c * ∑ j ∈ Icc 1 (2 * q), (if j < t then S (t - j) else 0) := by
+  have key : ∀ s m, 1 ≤ m → m ≤ q → s * q + m ≤ T + 1 →
+      V (s * q + m) ≤ c * ∑ u ∈ Icc ((s - 1) * q + 1) (s * q + m - 1), S u := by
+    intro s m hm
+    induction m, hm using Nat.le_induction with
+    | base =>
+      intro _ h3
+      rcases s with _ | s
+      · simpa using hV1
+      · have e : (s + 1) * q = s * q + q := by ring
+        have a1 := hVq s (by omega)
+        have a2 := window_A q T c S A hc hS hA1 hA s q hq le_rfl (by omega)
+        simp only [Nat.add_sub_cancel, e]
+        linarith
+    | succ m hm ih =>
+      intro h3 h4
+      have a1 := ih (by omega) (by omega)
+      have a2 := hV s m hm (by omega) (by omega)
+      have e : s * q + (m + 1) - 1 = (s * q + m - 1) + 1 := by omega
+      have hle : (s - 1) * q ≤ s * q := Nat.mul_le_mul_right _ (by omega)
+      rw [e, Finset.sum_Icc_succ_top (by omega), mul_add,
+        show s * q + m - 1 + 1 = s * q + m by omega, ← add_assoc]
+      linarith
+  obtain ⟨s, m, hm, hmq, rfl⟩ := exists_cycle q t hq h1
+  refine (key s m hm hmq h2).trans (mul_le_mul_of_nonneg_left ?_ hc)
+  refine sum_shift_le S hS _ _ _ (by omega) ?_
+  rcases s with _ | s
+  · simp; omega
+  · have e : (s + 1) * q = s * q + q := by ring
+    simp only [Nat.add_sub_cancel, e]; omega
+
+end PVRAux
+
+namespace PVRAux
+open Finset PrefixVR
+
+/-! ### Deterministic description of a run -/
+
+section sem
+variable {n d : ℕ} [NeZero n]
+  (g : Fin n → EuclideanSpace ℝ (Fin d) → EuclideanSpace ℝ (Fin d))
+
+noncomputable def hP (η : ℝ) (t j : ℕ) (st : State d) : EuclideanSpace ℝ (Fin d) :=
+  if cyclePos n t = 1 then (n : ℝ)⁻¹ • g (Fin.ofNat n 0) (st.x - η • st.v)
+  else st.h + (((cyclePos n t - 1 : ℕ) : ℝ) / n) •
+      (g (Fin.ofNat n j) (st.x - η • st.v) - g (Fin.ofNat n j) st.x)
+    + (n : ℝ)⁻¹ • g (Fin.ofNat n (cyclePos n t - 1)) (st.x - η • st.v)
+
+noncomputable def stepP (η : ℝ) (t τ j : ℕ) (i : Fin n) (st : State d) : State d :=
+  ⟨st.x - η • st.v,
+    if cyclePos n t < n then st.v + (g i (st.x - η • st.v) - g i st.x) else hP g η t j st,
+    hP g η t j st,
+    if t = τ then st.x else st.xout⟩
+
+lemma step_run (η : ℝ) (t τ j : ℕ) (i : Fin n) (st : State d) :
+    ∃ L : List (Fin n × EuclideanSpace ℝ (Fin d)), L.length ≤ 5 ∧
+      (∀ q ∈ L, q.2 = st.x ∨ q.2 = st.x - η • st.v) ∧
+      ∀ l, (step (logOracle g) η t τ j i st).run l = (stepP g η t τ j i st, l ++ L) := by
+  by_cases h1 : cyclePos n t = 1 <;> by_cases h2 : cyclePos n t < n
+  · refine ⟨[(Fin.ofNat n 0, st.x - η • st.v), (i, st.x - η • st.v), (i, st.x)], by simp,
+      by simp, fun l => ?_⟩
+    have h2' : 1 < n := h1 ▸ h2
+    simp [step, stepP, hP, h1, h2', logOracle]
+    rfl
+  · refine ⟨[(Fin.ofNat n 0, st.x - η • st.v)], by simp, by simp, fun l => ?_⟩
+    have h2' : ¬ 1 < n := h1 ▸ h2
+    simp [step, stepP, hP, h1, h2', logOracle]
+    rfl
+  · refine ⟨[(Fin.ofNat n j, st.x - η • st.v), (Fin.ofNat n j, st.x),
+      (Fin.ofNat n (cyclePos n t - 1), st.x - η • st.v), (i, st.x - η • st.v), (i, st.x)],
+      by simp, by simp, fun l => ?_⟩
+    simp [step, stepP, hP, h1, h2, logOracle]
+    rfl
+  · refine ⟨[(Fin.ofNat n j, st.x - η • st.v), (Fin.ofNat n j, st.x),
+      (Fin.ofNat n (cyclePos n t - 1), st.x - η • st.v)], by simp, by simp, fun l => ?_⟩
+    simp [step, stepP, hP, h1, h2, logOracle]
+    rfl
+
+omit [NeZero n] in
+lemma init_run (x₁ : EuclideanSpace ℝ (Fin d)) :
+    ∃ L : List (Fin n × EuclideanSpace ℝ (Fin d)), L.length = n ∧
+      ∀ l, (init (logOracle g) x₁).run l = (⟨x₁, gradAvg g x₁, 0, x₁⟩, l ++ L) := by
+  have key : ∀ (Q : List (Fin n)) (acc : EuclideanSpace ℝ (Fin d)) l,
+      (Q.foldlM (fun acc i => do
+        let a ← logOracle g i x₁
+        pure (acc + a)) acc : QueryM n d _).run l
+        = (acc + (Q.map fun i => g i x₁).sum, l ++ Q.map fun i => (i, x₁)) := by
+    intro Q
+    induction Q with
+    | nil => intro acc l; simp; rfl
+    | cons a Q ih =>
+      intro acc l
+      have := ih (acc + g a x₁) (l ++ [(a, x₁)])
+      simp only [List.foldlM_cons, List.map_cons, List.sum_cons]
+      rw [show acc + (g a x₁ + (Q.map fun i => g i x₁).sum)
+        = acc + g a x₁ + (Q.map fun i => g i x₁).sum by abel]
+      rw [show l ++ ((a, x₁) :: Q.map fun i => (i, x₁))
+        = l ++ [(a, x₁)] ++ Q.map fun i => (i, x₁) by simp]
+      rw [← this]
+      rfl
+  refine ⟨(List.finRange n).map fun i => (i, x₁), by simp, fun l => ?_⟩
+  have := key (List.finRange n) 0 l
+  unfold init
+  rw [StateT.run_bind, this]
+  simp only [zero_add, gradAvg, Fin.sum_univ_def]
+  rfl
+
+variable {T : ℕ} (η : ℝ) (x₁ : EuclideanSpace ℝ (Fin d)) (ω : Sample n T)
+
+lemma stateAt_one : stateAt g η x₁ ω 1 = ⟨x₁, gradAvg g x₁, 0, x₁⟩ := by
+  obtain ⟨L, -, h⟩ := init_run g x₁
+  have := h []
+  simp only [stateAt, run, runUpTo, Nat.sub_self, this]
+
+lemma stateAt_succ (t : ℕ) (ht : 1 ≤ t) : stateAt g η x₁ ω (t + 1)
+    = stepP g η t (tau ω) (drawSeq ω (t - 1)).1 (drawSeq ω (t - 1)).2 (stateAt g η x₁ ω t) := by
+  obtain ⟨t, rfl⟩ : ∃ k, t = k + 1 := ⟨t - 1, by omega⟩
+  simp only [Nat.add_sub_cancel, stateAt, run, runUpTo]
+  rw [StateT.run_bind]
+  obtain ⟨L, -, -, h⟩ := step_run g η (t + 1) (tau ω) (drawSeq ω t).1 (drawSeq ω t).2
+    ((runUpTo (logOracle g) η x₁ (tau ω) (drawSeq ω) t).run []).1
+  exact congrArg Prod.fst (h _)
+
+lemma queryLog_le : (queryLog g η x₁ ω).length ≤ n + 5 * T := by
+  have key : ∀ k, ((run g η x₁ ω k).run []).2.length ≤ n + 5 * k := by
+    intro k
+    induction k with
+    | zero =>
+      obtain ⟨L, hL, h⟩ := init_run g x₁
+      have := h []
+      simp only [run, runUpTo, this]
+      simp [hL]
+    | succ k ih =>
+      obtain ⟨L, hL, -, h⟩ := step_run g η (k + 1) (tau ω) (drawSeq ω k).1 (drawSeq ω k).2
+        ((runUpTo (logOracle g) η x₁ (tau ω) (drawSeq ω) k).run []).1
+      have e : ((run g η x₁ ω (k + 1)).run []).2 = ((run g η x₁ ω k).run []).2 ++ L :=
+        congrArg Prod.snd (h _)
+      rw [e, List.length_append]; omega
+  exact key T
+
+lemma x_succ (t : ℕ) (ht : 1 ≤ t) :
+    xIter g η x₁ ω (t + 1) = xIter g η x₁ ω t - η • vIter g η x₁ ω t := by
+  simp only [xIter, vIter, stateAt_succ g η x₁ ω t ht, stepP]
+
+lemma updateLog_spec (t : ℕ) (ht : 1 ≤ t) : (updateLog g η x₁ ω t).length ≤ 5 ∧
+    ∀ q ∈ updateLog g η x₁ ω t, q.2 = xIter g η x₁ ω t ∨ q.2 = xIter g η x₁ ω (t + 1) := by
+  obtain ⟨L, hL, hq, h⟩ := step_run g η t (tau ω) (drawSeq ω (t - 1)).1 (drawSeq ω (t - 1)).2
+    (stateAt g η x₁ ω t)
+  have e : updateLog g η x₁ ω t = L := by
+    have := congrArg Prod.snd (h [])
+    simpa [updateLog] using this
+  rw [e, x_succ g η x₁ ω t ht]
+  exact ⟨hL, hq⟩
+
+lemma output_eq : output g η x₁ ω = xIter g η x₁ ω (tau ω) := by
+  have key : ∀ t, tau ω + 1 ≤ t → (stateAt g η x₁ ω t).xout = xIter g η x₁ ω (tau ω) := by
+    intro t ht
+    induction t, ht using Nat.le_induction with
+    | base => rw [stateAt_succ g η x₁ ω _ (by simp [tau])]; simp [stepP, xIter]
+    | succ t ht ih =>
+      rw [stateAt_succ g η x₁ ω t (by omega)]
+      simp only [stepP]
+      rw [if_neg (by omega), ih]
+  exact key (T + 1) (by have := ω.1.2; simp only [tau]; omega)
+
+/-- the state (up to the saved output) only depends on past draws -/
+lemma stateAt_congr (ω ω' : Sample n T) (t : ℕ) (ht : 1 ≤ t)
+    (h : ∀ k : Fin T, k.val + 1 < t → ω.2 k = ω'.2 k) :
+    (stateAt g η x₁ ω t).x = (stateAt g η x₁ ω' t).x ∧
+    (stateAt g η x₁ ω t).v = (stateAt g η x₁ ω' t).v ∧
+    (stateAt g η x₁ ω t).h = (stateAt g η x₁ ω' t).h := by
+  induction t, ht using Nat.le_induction with
+  | base => simp [stateAt_one]
+  | succ t ht ih =>
+    obtain ⟨h1, h2, h3⟩ := ih fun k hk => h k (by omega)
+    have hd : drawSeq ω (t - 1) = drawSeq ω' (t - 1) := by
+      unfold drawSeq
+      split_ifs with hk
+      · rw [h ⟨t - 1, hk⟩ (by simp only; omega)]
+      · rfl
+    rw [stateAt_succ g η x₁ ω t ht, stateAt_succ g η x₁ ω' t ht, hd]
+    simp only [stepP, hP, h1, h2, h3, and_self]
+
+lemma stateAt_upd (ω : Sample n T) (k : Fin T) (e) (t : ℕ) (ht : 1 ≤ t) (htk : t ≤ k.val + 1) :
+    (stateAt g η x₁ (upd ω k e) t).x = (stateAt g η x₁ ω t).x ∧
+    (stateAt g η x₁ (upd ω k e) t).v = (stateAt g η x₁ ω t).v ∧
+    (stateAt g η x₁ (upd ω k e) t).h = (stateAt g η x₁ ω t).h := by
+  refine stateAt_congr g η x₁ _ _ t ht fun k' hk' => ?_
+  have : k' ≠ k := by rintro rfl; omega
+  simp [upd, this]
+
+end sem
+
+end PVRAux
+
+namespace PVRAux
+open Finset PrefixVR
+
+/-! ### Centred increments -/
+
+section draw
+variable {n d : ℕ} [NeZero n]
+  (g : Fin n → EuclideanSpace ℝ (Fin d) → EuclideanSpace ℝ (Fin d))
+
+omit [NeZero n] in
+lemma sum_filter_lt {M : Type*} [AddCommMonoid M] (k : ℕ) (hk : k ≤ n) (f : Fin n → M) :
+    ∑ i ∈ Finset.univ.filter (fun i : Fin n => i.val < k), f i
+      = ∑ a : Fin k, f (Fin.castLE hk a) := by
+  symm
+  refine Finset.sum_bij (fun a _ => Fin.castLE hk a) ?_ ?_ ?_ ?_
+  · intro a _; simp
+  · intro a _ b _ h; simpa [Fin.ext_iff] using h
+  · intro i hi
+    simp only [Finset.mem_filter, Finset.mem_univ, true_and] at hi
+    exact ⟨⟨i.val, hi⟩, Finset.mem_univ _, by simp⟩
+  · intro a _; rfl
+
+omit [NeZero n] in
+lemma prefixGrad_n (x : EuclideanSpace ℝ (Fin d)) : prefixGrad g n x = gradAvg g x := by
+  simp [prefixGrad, gradAvg]
+
+lemma prefixGrad_succ (k : ℕ) (hk : k < n) (x : EuclideanSpace ℝ (Fin d)) :
+    prefixGrad g (k + 1) x = prefixGrad g k x + (n : ℝ)⁻¹ • g (Fin.ofNat n k) x := by
+  unfold prefixGrad
+  rw [sum_filter_lt (k + 1) hk (fun i => g i x), sum_filter_lt k hk.le (fun i => g i x),
+    Fin.sum_univ_castSucc, smul_add]
+  congr 3
+  simp [Fin.ext_iff, Nat.mod_eq_of_lt hk]
+
+omit [NeZero n] in
+lemma prefixGrad_zero (x : EuclideanSpace ℝ (Fin d)) : prefixGrad g 0 x = 0 := by
+  simp [prefixGrad]
+
+variable (δ : ℝ) (hvar : Variation g δ)
+include hvar
+
+lemma var_sum (x y : EuclideanSpace ℝ (Fin d)) :
+    ∑ i, ‖g i y - g i x - (gradAvg g y - gradAvg g x)‖ ^ 2 ≤ n * (δ ^ 2 * ‖y - x‖ ^ 2) := by
+  have hn : (0 : ℝ) < n := by exact_mod_cast Nat.pos_of_neZero n
+  have := hvar y x
+  rw [inv_mul_le_iff₀ hn] at this
+  refine le_trans (le_of_eq (Finset.sum_congr rfl fun i _ => ?_)) this
+  congr 2; abel
+
+omit hvar in
+lemma active_zero (x y : EuclideanSpace ℝ (Fin d)) :
+    ∑ i, (g i y - g i x - (gradAvg g y - gradAvg g x)) = 0 := by
+  have := centred (fun i : Fin n => g i y - g i x)
+  simpa [gradAvg, Finset.sum_sub_distrib, smul_sub] using this
+
+lemma prefix_draw (k : ℕ) (h1 : 1 ≤ k) (hk : k ≤ n) (x y : EuclideanSpace ℝ (Fin d)) :
+    ∑ a : Fin k, (((k : ℝ) / n) • (g (Fin.ofNat n a) y - g (Fin.ofNat n a) x)
+        - (prefixGrad g k y - prefixGrad g k x)) = 0 ∧
+    ∑ a : Fin k, ‖((k : ℝ) / n) • (g (Fin.ofNat n a) y - g (Fin.ofNat n a) x)
+        - (prefixGrad g k y - prefixGrad g k x)‖ ^ 2 ≤ k * (δ ^ 2 * ‖y - x‖ ^ 2) := by
+  have : Nonempty (Fin k) := ⟨⟨0, h1⟩⟩
+  have hn : (0 : ℝ) < n := by exact_mod_cast Nat.pos_of_neZero n
+  have hk0 : (0 : ℝ) < k := by exact_mod_cast h1
+  have hkn : (k : ℝ) ≤ n := by exact_mod_cast hk
+  have ec : ∀ a : Fin k, Fin.ofNat n (a : ℕ) = Fin.castLE hk a := by
+    intro a; simp [Fin.ext_iff, Nat.mod_eq_of_lt (a.2.trans_le hk)]
+  set z : Fin k → EuclideanSpace ℝ (Fin d) :=
+    fun a => g (Fin.castLE hk a) y - g (Fin.castLE hk a) x with hz
+  have e : ∀ a : Fin k, ((k : ℝ) / n) • (g (Fin.ofNat n a) y - g (Fin.ofNat n a) x)
+        - (prefixGrad g k y - prefixGrad g k x)
+      = ((k : ℝ) / n) • (z a - (Fintype.card (Fin k) : ℝ)⁻¹ • ∑ a', z a') := by
+    intro a
+    unfold prefixGrad
+    rw [ec, sum_filter_lt k hk (fun i => g i y), sum_filter_lt k hk (fun i => g i x), ← smul_sub,
+      ← Finset.sum_sub_distrib, smul_sub ((k : ℝ) / n) (z a), smul_smul, Fintype.card_fin]
+    congr 2
+    field_simp
+  simp only [e, ← Finset.smul_sum, centred, smul_zero, true_and, norm_smul, mul_pow,
+    ← Finset.mul_sum]
+  have h2 := var_le z (gradAvg g y - gradAvg g x)
+  have h3 : ∑ a, ‖z a - (gradAvg g y - gradAvg g x)‖ ^ 2 ≤ n * (δ ^ 2 * ‖y - x‖ ^ 2) := by
+    refine le_trans ?_ (var_sum g δ hvar x y)
+    rw [← sum_filter_lt k hk (fun i => ‖g i y - g i x - (gradAvg g y - gradAvg g x)‖ ^ 2)]
+    exact Finset.sum_le_sum_of_subset_of_nonneg (Finset.filter_subset _ _)
+      fun _ _ _ => by positivity
+  have h4 := h2.trans h3
+  have hD : 0 ≤ δ ^ 2 * ‖y - x‖ ^ 2 := by positivity
+  rw [Real.norm_eq_abs, sq_abs]
+  calc ((k : ℝ) / n) ^ 2 * _ ≤ ((k : ℝ) / n) ^ 2 * (n * (δ ^ 2 * ‖y - x‖ ^ 2)) :=
+        mul_le_mul_of_nonneg_left h4 (by positivity)
+    _ = (k / n) * (k * (δ ^ 2 * ‖y - x‖ ^ 2)) := by field_simp
+    _ ≤ 1 * (k * (δ ^ 2 * ‖y - x‖ ^ 2)) :=
+        mul_le_mul_of_nonneg_right ((div_le_one hn).2 hkn) (by positivity)
+    _ = _ := one_mul _
+
+end draw
+
+/-! ### The estimator recursions of Algorithm 1 -/
+
+section est
+variable {n d : ℕ} [NeZero n]
+  (g : Fin n → EuclideanSpace ℝ (Fin d) → EuclideanSpace ℝ (Fin d))
+  (η : ℝ) (x₁ : EuclideanSpace ℝ (Fin d)) (T : ℕ)
+
+noncomputable def SS (u : ℕ) : ℝ :=
+  EE (fun ω : Sample n T => ‖xIter g η x₁ ω (u + 1) - xIter g η x₁ ω u‖ ^ 2)
+
+noncomputable def AA (t : ℕ) : ℝ :=
+  EE (fun ω : Sample n T =>
+    ‖hAfter g η x₁ ω t - prefixGrad g (cyclePos n t) (xIter g η x₁ ω (t + 1))‖ ^ 2)
+
+noncomputable def VV (t : ℕ) : ℝ :=
+  EE (fun ω : Sample n T => ‖vIter g η x₁ ω t - gradAvg g (xIter g η x₁ ω t)‖ ^ 2)
+
+lemma SS_nonneg (u : ℕ) : 0 ≤ SS g η x₁ T u := EE_nonneg fun _ => by positivity
+
+lemma moveEnergy_eq (u : ℕ) (hu : 1 ≤ u) : moveEnergy g η x₁ T u = SS g η x₁ T u := by
+  rw [moveEnergy, if_pos hu]; rfl
+
+lemma h_succ (ω : Sample n T) (t : ℕ) (ht : 1 ≤ t) :
+    hAfter g η x₁ ω t = hP g η t (drawSeq ω (t - 1)).1 (stateAt g η x₁ ω t) := by
+  rw [hAfter, stateAt_succ g η x₁ ω t ht]; rfl
+
+lemma AA_one (s : ℕ) : AA g η x₁ T (s * n + 1) ≤ 0 := by
+  have hn := Nat.pos_of_neZero n
+  have hc := cyclePos_eq n s 1 le_rfl hn
+  unfold AA
+  rw [hc]
+  refine le_of_eq ?_
+  have : ∀ ω : Sample n T, ‖hAfter g η x₁ ω (s * n + 1)
+      - prefixGrad g 1 (xIter g η x₁ ω (s * n + 1 + 1))‖ ^ 2 = 0 := by
+    intro ω
+    rw [h_succ g η x₁ T ω _ (by omega), hP, if_pos hc, x_succ g η x₁ ω _ (by omega)]
+    have := prefixGrad_succ g 0 hn (xIter g η x₁ ω (s * n + 1) - η • vIter g η x₁ ω (s * n + 1))
+    rw [prefixGrad_zero, zero_add, zero_add] at this
+    rw [this]
+    simp [xIter, vIter]
+  simp only [this]
+  simp [EE]
+
+lemma sum_fst_fin {J m n : ℕ} (h : J = m) {M : Type*} [AddCommMonoid M] (F : ℕ → M) :
+    ∑ e : Fin J × Fin n, F e.1 = n • ∑ a : Fin m, F a := by
+  subst h
+  rw [Fintype.sum_prod_type]
+  simp [Finset.smul_sum]
+
+instance (n t : ℕ) : NeZero (jCard n t) := ⟨by unfold jCard; omega⟩
+
+lemma drawSeq_upd (ω : Sample n T) (k : Fin T) (e : Fin (jCard n (k.val + 1)) × Fin n) :
+    drawSeq (upd ω k e : Sample n T) k.val = ((e.1 : ℕ), e.2) := by
+  simp [drawSeq, upd]
+
+variable (δ : ℝ) (hvar : Variation g δ)
+include hvar
+
+lemma AA_succ (s m : ℕ) (h1 : 1 ≤ m) (h2 : m < n) (hT : s * n + m + 1 ≤ T) :
+    AA g η x₁ T (s * n + m + 1)
+      ≤ AA g η x₁ T (s * n + m) + δ ^ 2 * SS g η x₁ T (s * n + m + 1) := by
+  have hc1 := cyclePos_eq n s m h1 h2.le
+  have hc2 : cyclePos n (s * n + m + 1) = m + 1 := cyclePos_eq n s (m + 1) (by omega) h2
+  set k : Fin T := ⟨s * n + m, by omega⟩ with hk
+  have hJ : jCard n (k.val + 1) = m := by
+    simp only [jCard, hk, hc2]; omega
+  have hup := fun (ω : Sample n T) e => stateAt_upd g η x₁ ω k e (s * n + m + 1) (by omega) le_rfl
+  have := one_step (β := Fin T) (D := fun k : Fin T => Fin (jCard n (k.val + 1)) × Fin n) k
+    (fun ω : Sample n T => hAfter g η x₁ ω (s * n + m)
+        - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1)))
+    (fun ω : Sample n T => ((m : ℝ) / n) •
+        (g (Fin.ofNat n (drawSeq ω (s * n + m)).1) (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - g (Fin.ofNat n (drawSeq ω (s * n + m)).1) (xIter g η x₁ ω (s * n + m + 1)))
+        - (prefixGrad g m (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1))))
+    (fun ω : Sample n T => δ ^ 2 *
+      ‖xIter g η x₁ ω (s * n + m + 1 + 1) - xIter g η x₁ ω (s * n + m + 1)‖ ^ 2)
+    ?_ ?_ ?_
+  · rw [EE_mul] at this
+    refine le_trans (le_of_eq ?_) (this.trans (le_of_eq ?_))
+    · unfold AA
+      congr 1; funext ω
+      rw [hc2, prefixGrad_succ g m h2, h_succ g η x₁ T ω _ (by omega), hP, hc2,
+        if_neg (by omega)]
+      have hx := x_succ g η x₁ ω (s * n + m + 1) (by omega)
+      simp only [Nat.add_sub_cancel]
+      change ‖_ + _ • (g _ (xIter g η x₁ ω (s * n + m + 1) - η • vIter g η x₁ ω (s * n + m + 1))
+          - g _ (xIter g η x₁ ω (s * n + m + 1)))
+        + _ • g _ (xIter g η x₁ ω (s * n + m + 1) - η • vIter g η x₁ ω (s * n + m + 1)) - _‖ ^ 2 = _
+      rw [← hx]
+      congr 2
+      simp only [hAfter]
+      abel
+    · unfold AA SS; rw [hc1]
+  · intro ω e
+    obtain ⟨a, b, c⟩ := hup ω e
+    simp only [hAfter, xIter, a, c]
+  · intro ω
+    have hx : ∀ e, xIter g η x₁ (upd ω k e : Sample n T) (s * n + m + 1 + 1)
+        = xIter g η x₁ ω (s * n + m + 1 + 1) := by
+      intro e
+      obtain ⟨a, b, c⟩ := hup ω e
+      rw [x_succ g η x₁ (upd ω k e) (s * n + m + 1) (by omega),
+        x_succ g η x₁ ω (s * n + m + 1) (by omega)]
+      simp only [xIter, vIter, a, b]
+    have hx' : ∀ e, xIter g η x₁ (upd ω k e : Sample n T) (s * n + m + 1)
+        = xIter g η x₁ ω (s * n + m + 1) := fun e => (hup ω e).1
+    have hd : ∀ e, drawSeq (upd ω k e : Sample n T) (s * n + m) = ((e.1 : ℕ), e.2) :=
+      drawSeq_upd T ω k
+    simp only [hx, hx', hd]
+    refine (sum_fst_fin hJ (fun a => ((m : ℝ) / n) •
+        (g (Fin.ofNat n a) (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - g (Fin.ofNat n a) (xIter g η x₁ ω (s * n + m + 1)))
+        - (prefixGrad g m (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1))))).trans ?_
+    rw [(prefix_draw g δ hvar m h1 h2.le _ _).1, smul_zero]
+  · intro ω
+    have hx : ∀ e, xIter g η x₁ (upd ω k e : Sample n T) (s * n + m + 1 + 1)
+        = xIter g η x₁ ω (s * n + m + 1 + 1) := by
+      intro e
+      obtain ⟨a, b, c⟩ := hup ω e
+      rw [x_succ g η x₁ (upd ω k e) (s * n + m + 1) (by omega),
+        x_succ g η x₁ ω (s * n + m + 1) (by omega)]
+      simp only [xIter, vIter, a, b]
+    have hx' : ∀ e, xIter g η x₁ (upd ω k e : Sample n T) (s * n + m + 1)
+        = xIter g η x₁ ω (s * n + m + 1) := fun e => (hup ω e).1
+    have hd : ∀ e, drawSeq (upd ω k e : Sample n T) (s * n + m) = ((e.1 : ℕ), e.2) :=
+      drawSeq_upd T ω k
+    simp only [hx, hx', hd]
+    refine (sum_fst_fin hJ (fun a => ‖((m : ℝ) / n) •
+        (g (Fin.ofNat n a) (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - g (Fin.ofNat n a) (xIter g η x₁ ω (s * n + m + 1)))
+        - (prefixGrad g m (xIter g η x₁ ω (s * n + m + 1 + 1))
+          - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1)))‖ ^ 2)).trans_le ?_
+    have := (prefix_draw g δ hvar m h1 h2.le (xIter g η x₁ ω (s * n + m + 1))
+      (xIter g η x₁ ω (s * n + m + 1 + 1))).2
+    rw [Fintype.card_prod, Fintype.card_fin, Fintype.card_fin, hJ, nsmul_eq_mul]
+    push_cast
+    rw [mul_comm (m : ℝ) n, mul_assoc]
+    exact mul_le_mul_of_nonneg_left this (by positivity)
+
+omit hvar in
+lemma VV_one : VV g η x₁ T 1 ≤ 0 := by
+  simp [VV, vIter, xIter, stateAt_one, EE]
+
+omit hvar in
+lemma VV_cycle (s : ℕ) : VV g η x₁ T (s * n + n + 1) ≤ AA g η x₁ T (s * n + n) := by
+  have hn := Nat.pos_of_neZero n
+  have hc := cyclePos_eq n s n hn le_rfl
+  unfold VV AA
+  refine le_of_eq ?_
+  congr 1; funext ω
+  rw [hc, prefixGrad_n, hAfter, vIter, stateAt_succ g η x₁ ω _ (by omega)]
+  simp [stepP, hc]
+
+lemma VV_succ (s m : ℕ) (h1 : 1 ≤ m) (h2 : m < n) (hT : s * n + m ≤ T) :
+    VV g η x₁ T (s * n + m + 1)
+      ≤ VV g η x₁ T (s * n + m) + δ ^ 2 * SS g η x₁ T (s * n + m) := by
+  have hc1 := cyclePos_eq n s m h1 h2.le
+  obtain ⟨t, ht⟩ : ∃ t, t + 1 = s * n + m := ⟨s * n + m - 1, by omega⟩
+  rw [← ht] at hT hc1 ⊢
+  set k : Fin T := ⟨t, by omega⟩ with hk
+  have hup := fun (ω : Sample n T) e => stateAt_upd g η x₁ ω k e (t + 1) (by omega) le_rfl
+  have hx : ∀ (ω : Sample n T) e, xIter g η x₁ (upd ω k e : Sample n T) (t + 1 + 1)
+      = xIter g η x₁ ω (t + 1 + 1) := by
+    intro ω e
+    obtain ⟨a, b, c⟩ := hup ω e
+    rw [x_succ g η x₁ (upd ω k e) (t + 1) (by omega), x_succ g η x₁ ω (t + 1) (by omega)]
+    simp only [xIter, vIter, a, b]
+  have hx' : ∀ (ω : Sample n T) e, xIter g η x₁ (upd ω k e : Sample n T) (t + 1)
+      = xIter g η x₁ ω (t + 1) := fun ω e => (hup ω e).1
+  have hd : ∀ (ω : Sample n T) e, drawSeq (upd ω k e : Sample n T) t = ((e.1 : ℕ), e.2) :=
+    fun ω => drawSeq_upd T ω k
+  have := one_step (β := Fin T) (D := fun k : Fin T => Fin (jCard n (k.val + 1)) × Fin n) k
+    (fun ω : Sample n T => vIter g η x₁ ω (t + 1) - gradAvg g (xIter g η x₁ ω (t + 1)))
+    (fun ω : Sample n T =>
+        (g (drawSeq ω t).2 (xIter g η x₁ ω (t + 1 + 1))
+          - g (drawSeq ω t).2 (xIter g η x₁ ω (t + 1)))
+        - (gradAvg g (xIter g η x₁ ω (t + 1 + 1)) - gradAvg g (xIter g η x₁ ω (t + 1))))
+    (fun ω : Sample n T => δ ^ 2 *
+      ‖xIter g η x₁ ω (t + 1 + 1) - xIter g η x₁ ω (t + 1)‖ ^ 2)
+    ?_ ?_ ?_
+  · rw [EE_mul] at this
+    refine le_trans (le_of_eq ?_) this
+    unfold VV
+    congr 1; funext ω
+    have hv : vIter g η x₁ ω (t + 1 + 1) = vIter g η x₁ ω (t + 1) +
+        (g (drawSeq ω t).2 (xIter g η x₁ ω (t + 1 + 1))
+          - g (drawSeq ω t).2 (xIter g η x₁ ω (t + 1))) := by
+      rw [x_succ g η x₁ ω (t + 1) (by omega), vIter, stateAt_succ g η x₁ ω (t + 1) (by omega)]
+      simp only [stepP, hc1, h2, if_true, Nat.add_sub_cancel, vIter, xIter]
+    rw [hv]
+    congr 2
+    abel
+  · intro ω e
+    simp only [vIter, (hup ω e).2.1, hx']
+  · intro ω
+    simp only [hx, hx', hd]
+    rw [Fintype.sum_prod_type]
+    simp only [active_zero, Finset.sum_const_zero]
+  · intro ω
+    simp only [hx, hx', hd]
+    rw [Fintype.sum_prod_type]
+    simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, Fintype.card_prod,
+      nsmul_eq_mul]
+    push_cast
+    rw [mul_assoc]
+    exact mul_le_mul_of_nonneg_left (var_sum g δ hvar _ _) (by positivity)
+
+lemma AA_window (s m : ℕ) (h1 : 1 ≤ m) (h2 : m ≤ n) (h3 : s * n + m ≤ T) :
+    AA g η x₁ T (s * n + m) ≤ δ ^ 2 * ∑ u ∈ Icc (s * n + 1) (s * n + m), SS g η x₁ T u :=
+  window_A n T (δ ^ 2) (SS g η x₁ T) (AA g η x₁ T) (by positivity) (SS_nonneg g η x₁ T)
+    (fun s _ => AA_one g η x₁ T s) (AA_succ g η x₁ T δ hvar) s m h1 h2 h3
+
+lemma VV_window (t : ℕ) (h1 : 1 ≤ t) (h2 : t ≤ T + 1) :
+    VV g η x₁ T t ≤ δ ^ 2 * ∑ j ∈ Icc 1 (2 * n),
+      (if j < t then SS g η x₁ T (t - j) else 0) :=
+  window_V n T (Nat.pos_of_neZero n) (δ ^ 2) (SS g η x₁ T) (AA g η x₁ T) (VV g η x₁ T)
+    (by positivity) (SS_nonneg g η x₁ T)
+    (fun s _ => AA_one g η x₁ T s) (AA_succ g η x₁ T δ hvar) (VV_one g η x₁ T)
+    (VV_succ g η x₁ T δ hvar) (fun s _ => VV_cycle g η x₁ T s) t h1 h2
+
+lemma VV_sum (T' : ℕ) (h : T' ≤ T) :
+    ∑ t ∈ Icc 1 T', VV g η x₁ T t ≤ 2 * n * δ ^ 2 * ∑ t ∈ Icc 1 T', SS g η x₁ T t := by
+  have := window_sum (2 * n) T' (δ ^ 2) (by positivity) (SS g η x₁ T) (VV g η x₁ T)
+    (SS_nonneg g η x₁ T) (fun t h1 h2 => VV_window g η x₁ T δ hvar t h1 (by omega))
+  push_cast at this
+  exact this
+
+end est
+
+end PVRAux
+
+open PrefixVR in
+theorem solution {n d : ℕ} [NeZero n]
+    (g : Fin n → EuclideanSpace ℝ (Fin d) → EuclideanSpace ℝ (Fin d)) (δ : ℝ)
+    (hvar : Variation g δ) (η : ℝ) (x₁ : EuclideanSpace ℝ (Fin d)) (T : ℕ) :
+    (∀ s m : ℕ, 1 ≤ m → m ≤ n → s * n + m ≤ T →
+      expect (fun ω : Sample n T =>
+          ‖hAfter g η x₁ ω (s * n + m) - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1))‖ ^ 2)
+        ≤ δ ^ 2 * ∑ u ∈ Finset.Icc (s * n + 1) (s * n + m), moveEnergy g η x₁ T u) ∧
+    (∀ s : ℕ, (s + 1) * n ≤ T →
+      expect (fun ω : Sample n T =>
+          ‖hAfter g η x₁ ω ((s + 1) * n) - gradAvg g (xIter g η x₁ ω ((s + 1) * n + 1))‖ ^ 2)
+        ≤ δ ^ 2 * ∑ u ∈ Finset.Icc (s * n + 1) ((s + 1) * n), moveEnergy g η x₁ T u) := by
+  have key : ∀ s m : ℕ, 1 ≤ m → m ≤ n → s * n + m ≤ T →
+      expect (fun ω : Sample n T =>
+          ‖hAfter g η x₁ ω (s * n + m) - prefixGrad g m (xIter g η x₁ ω (s * n + m + 1))‖ ^ 2)
+        ≤ δ ^ 2 * ∑ u ∈ Finset.Icc (s * n + 1) (s * n + m), moveEnergy g η x₁ T u := by
+    intro s m h1 h2 h3
+    have h := PVRAux.AA_window g η x₁ T δ hvar s m h1 h2 h3
+    unfold PVRAux.AA at h
+    rw [PVRAux.cyclePos_eq n s m h1 h2] at h
+    refine le_trans h (le_of_eq ?_)
+    congr 1
+    refine Finset.sum_congr rfl fun u hu => ?_
+    rw [Finset.mem_Icc] at hu
+    rw [PVRAux.moveEnergy_eq g η x₁ T u (by omega)]
+  refine ⟨key, fun s hs => ?_⟩
+  have e : (s + 1) * n = s * n + n := by ring
+  rw [e] at hs ⊢
+  have := key s n (Nat.pos_of_neZero n) le_rfl hs
+  simpa only [PVRAux.prefixGrad_n] using this
