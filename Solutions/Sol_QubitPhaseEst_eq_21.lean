@@ -1,0 +1,992 @@
+import Mathlib
+import Definitions.Def_ShadowTomography_UpperBound_tensorPow
+import Definitions.Def_QubitPhaseEst_blochState
+import Definitions.Def_QubitPhaseEst_IsStandardBasis
+import Definitions.Def_QubitPhaseEst_optValue
+import Definitions.Def_QubitPhaseEst_phaseShift
+
+open scoped Matrix ComplexOrder
+
+namespace QubitPhaseEst
+
+/-- product operator -/
+def TT {N : ℕ} (f : Fin N → Matrix (Fin 2) (Fin 2) ℂ) : Matrix (Qb N) (Qb N) ℂ :=
+  fun x y => ∏ j, f j (x j) (y j)
+
+lemma TT_one {N : ℕ} : TT (1 : Fin N → Matrix (Fin 2) (Fin 2) ℂ) = 1 := by
+  ext x y
+  unfold TT
+  by_cases h : x = y
+  · subst h; simp
+  · rw [Matrix.one_apply_ne h]
+    obtain ⟨j, hj⟩ := Function.ne_iff.mp h
+    exact Finset.prod_eq_zero (Finset.mem_univ j) (by simp [Matrix.one_apply_ne hj])
+
+lemma TT_mul {N : ℕ} (f g : Fin N → Matrix (Fin 2) (Fin 2) ℂ) : TT (f * g) = TT f * TT g := by
+  ext x y
+  simp only [TT, Matrix.mul_apply, Pi.mul_apply, ← Finset.prod_mul_distrib]
+  rw [Finset.prod_univ_sum]
+  simp
+
+/-- hom -/
+def TTh (N : ℕ) : (Fin N → Matrix (Fin 2) (Fin 2) ℂ) →* Matrix (Qb N) (Qb N) ℂ where
+  toFun := TT
+  map_one' := TT_one
+  map_mul' := TT_mul
+
+lemma siteOp_eq {N : ℕ} (k : Fin N) (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k A = TT (Pi.mulSingle k A) := by
+  ext x y
+  unfold siteOp TT
+  rw [← Finset.mul_prod_erase _ _ (Finset.mem_univ k)]
+  simp only [Matrix.of_apply, Pi.mulSingle_eq_same]
+  have h1 : ∏ j ∈ Finset.univ.erase k, (Pi.mulSingle k A : Fin N → Matrix (Fin 2) (Fin 2) ℂ) j (x j) (y j)
+      = ∏ j ∈ Finset.univ.erase k, (if x j = y j then (1:ℂ) else 0) := by
+    refine Finset.prod_congr rfl fun j hj => ?_
+    rw [Pi.mulSingle_eq_of_ne (Finset.ne_of_mem_erase hj), Matrix.one_apply]
+  rw [h1]
+  split_ifs with h
+  · rw [Finset.prod_eq_one, mul_one]
+    intro j hj
+    rw [if_pos (h j (Finset.ne_of_mem_erase hj))]
+  · push Not at h
+    obtain ⟨l, hl, hne⟩ := h
+    rw [Finset.prod_eq_zero (Finset.mem_erase.mpr ⟨hl, Finset.mem_univ l⟩) (by rw [if_neg hne]), mul_zero]
+
+lemma siteOp_mul {N : ℕ} (k : Fin N) (A B : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k A * siteOp k B = siteOp k (A * B) := by
+  rw [siteOp_eq, siteOp_eq, siteOp_eq, ← TT_mul, Pi.mulSingle_mul]
+
+lemma siteOp_one {N : ℕ} (k : Fin N) : siteOp k (1 : Matrix (Fin 2) (Fin 2) ℂ) = 1 := by
+  rw [siteOp_eq, Pi.mulSingle_one, TT_one]
+
+lemma siteOp_comm {N : ℕ} {k l : Fin N} (h : k ≠ l) (A B : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k A * siteOp l B = siteOp l B * siteOp k A := by
+  rw [siteOp_eq, siteOp_eq, ← TT_mul, ← TT_mul]
+  exact congrArg TT (Pi.mulSingle_commute (f := fun _ : Fin N => Matrix (Fin 2) (Fin 2) ℂ) h A B).eq
+
+lemma siteOp_add {N : ℕ} (k : Fin N) (A B : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k (A + B) = siteOp k A + siteOp k B := by
+  ext x y; simp only [siteOp, Matrix.of_apply, Matrix.add_apply]; split_ifs <;> simp
+
+lemma siteOp_smul {N : ℕ} (k : Fin N) (c : ℂ) (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k (c • A) = c • siteOp k A := by
+  ext x y; simp only [siteOp, Matrix.of_apply, Matrix.smul_apply]; split_ifs <;> simp
+
+lemma siteOp_ct {N : ℕ} (k : Fin N) (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    (siteOp k A)ᴴ = siteOp k Aᴴ := by
+  ext x y
+  simp only [siteOp, Matrix.of_apply, Matrix.conjTranspose_apply]
+  have : (∀ l, l ≠ k → y l = x l) ↔ (∀ l, l ≠ k → x l = y l) :=
+    ⟨fun h l hl => (h l hl).symm, fun h l hl => (h l hl).symm⟩
+  by_cases h : ∀ l, l ≠ k → x l = y l
+  · rw [if_pos h, if_pos (this.mpr h)]
+  · rw [if_neg h, if_neg (fun h' => h (this.mp h'))]; simp
+
+/-- site hom -/
+def siteHom {N : ℕ} (k : Fin N) : Matrix (Fin 2) (Fin 2) ℂ →ₐ[ℂ] Matrix (Qb N) (Qb N) ℂ :=
+  AlgHom.ofLinearMap
+    { toFun := siteOp k, map_add' := siteOp_add k, map_smul' := siteOp_smul k }
+    (siteOp_one k) (fun A B => (siteOp_mul k A B).symm)
+
+/-- total operator -/
+def SS (N : ℕ) (A : Matrix (Fin 2) (Fin 2) ℂ) : Matrix (Qb N) (Qb N) ℂ := ∑ k, siteOp k A
+
+lemma SS_sub (N : ℕ) (A B : Matrix (Fin 2) (Fin 2) ℂ) : SS N (A - B) = SS N A - SS N B := by
+  unfold SS; rw [← Finset.sum_sub_distrib]
+  exact Finset.sum_congr rfl fun k _ => map_sub (siteHom k) A B
+
+lemma SS_smul (N : ℕ) (c : ℂ) (A : Matrix (Fin 2) (Fin 2) ℂ) : SS N (c • A) = c • SS N A := by
+  unfold SS; rw [Finset.smul_sum]
+  exact Finset.sum_congr rfl fun k _ => siteOp_smul k c A
+
+lemma SS_ct (N : ℕ) (A : Matrix (Fin 2) (Fin 2) ℂ) : (SS N A)ᴴ = SS N Aᴴ := by
+  unfold SS; rw [Matrix.conjTranspose_sum]
+  exact Finset.sum_congr rfl fun k _ => siteOp_ct k A
+
+lemma SS_comm (N : ℕ) (A B : Matrix (Fin 2) (Fin 2) ℂ) :
+    SS N A * SS N B - SS N B * SS N A = SS N (A * B - B * A) := by
+  rw [SS_sub]
+  unfold SS
+  rw [Finset.sum_mul_sum, Finset.sum_mul_sum, Finset.sum_comm (f := fun i j => siteOp i B * siteOp j A),
+    ← Finset.sum_sub_distrib, ← Finset.sum_sub_distrib]
+  refine Finset.sum_congr rfl fun k _ => ?_
+  rw [← Finset.sum_sub_distrib, Finset.sum_eq_single k]
+  · rw [siteOp_mul, siteOp_mul]
+  · intro l _ hl
+    rw [siteOp_comm (Ne.symm hl), sub_self]
+  · simp
+
+lemma totalJz_eq (N : ℕ) : totalJz N = SS N ((1/2 : ℂ) • BBPSSW.Distill.pauli .z) := by
+  rw [SS_smul]; unfold totalJz SS; rw [Finset.smul_sum]
+
+lemma totalJplus_eq (N : ℕ) : totalJplus N = SS N sigmaPlus := rfl
+
+lemma Jz_herm (N : ℕ) : (totalJz N)ᴴ = totalJz N := by
+  rw [totalJz_eq, SS_ct]; congr 1
+  ext i j; fin_cases i <;> fin_cases j <;> simp [BBPSSW.Distill.pauli]
+
+lemma comm_pm (N : ℕ) : totalJplus N * (totalJplus N)ᴴ = (totalJplus N)ᴴ * totalJplus N + (2:ℂ) • totalJz N := by
+  rw [← sub_eq_iff_eq_add', totalJplus_eq, SS_ct, SS_comm, totalJz_eq, ← SS_smul]; congr 1
+  ext i j; fin_cases i <;> fin_cases j <;> simp [BBPSSW.Distill.pauli, sigmaPlus, Matrix.mul_apply, Matrix.vecMul, dotProduct]
+
+lemma comm_zp (N : ℕ) : totalJz N * totalJplus N = totalJplus N * totalJz N + totalJplus N := by
+  rw [← sub_eq_iff_eq_add', totalJplus_eq, totalJz_eq, SS_comm]; congr 1
+  ext i j; fin_cases i <;> fin_cases j <;> simp [BBPSSW.Distill.pauli, sigmaPlus, Matrix.mul_apply]
+  norm_num
+
+lemma comm_zm (N : ℕ) : totalJz N * (totalJplus N)ᴴ = (totalJplus N)ᴴ * totalJz N - (totalJplus N)ᴴ := by
+  have h := congrArg Matrix.conjTranspose (comm_zp N)
+  rw [Matrix.conjTranspose_add, Matrix.conjTranspose_mul, Matrix.conjTranspose_mul, Jz_herm] at h
+  rw [h]; abel
+
+/-! exponentials -/
+
+section
+attribute [local instance] Matrix.linftyOpNormedRing Matrix.linftyOpNormedAlgebra
+
+lemma exp_hasSum {n : Type*} [Fintype n] [DecidableEq n] (X : Matrix n n ℂ) :
+    HasSum (fun k : ℕ => ((k.factorial : ℂ)⁻¹) • X ^ k) (NormedSpace.exp X) := by
+  exact NormedSpace.exp_series_hasSum_exp' (𝕂 := ℂ) X
+
+lemma siteHom_exp {N : ℕ} (k : Fin N) (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    siteOp k (NormedSpace.exp A) = NormedSpace.exp (siteOp k A) := by
+  have hc : Continuous (siteHom (N := N) k) := (siteHom (N := N) k).toLinearMap.continuous_of_finiteDimensional
+  exact NormedSpace.map_exp (siteHom (N := N) k) hc A
+end
+
+lemma _root_.HasSum.mul_right_matrix {l m n : Type*} [Fintype m] {f : ℕ → Matrix l m ℂ} {a : Matrix l m ℂ}
+    (h : HasSum f a) (B : Matrix m n ℂ) : HasSum (fun k => f k * B) (a * B) := by
+  have hc : Continuous (fun M : Matrix l m ℂ => M * B) := continuous_id.matrix_mul continuous_const
+  exact h.map (⟨⟨fun M : Matrix l m ℂ => M * B, Matrix.zero_mul B⟩, fun M M' => Matrix.add_mul M M' B⟩ : Matrix l m ℂ →+ Matrix l n ℂ) hc
+
+lemma _root_.HasSum.mul_left_matrix {l m n : Type*} [Fintype m] {f : ℕ → Matrix m n ℂ} {a : Matrix m n ℂ}
+    (h : HasSum f a) (B : Matrix l m ℂ) : HasSum (fun k => B * f k) (B * a) := by
+  have hc : Continuous (fun M : Matrix m n ℂ => B * M) := continuous_const.matrix_mul continuous_id
+  exact h.map (⟨⟨fun M : Matrix m n ℂ => B * M, Matrix.mul_zero B⟩, fun M M' => Matrix.mul_add B M M'⟩ : Matrix m n ℂ →+ Matrix l n ℂ) hc
+
+lemma exp_intertwine {m n : Type*} [Fintype m] [DecidableEq m] [Fintype n] [DecidableEq n]
+    (X : Matrix m m ℂ) (x : Matrix n n ℂ) (B : Matrix m n ℂ) (h : X * B = B * x) :
+    NormedSpace.exp X * B = B * NormedSpace.exp x := by
+  have hp : ∀ k : ℕ, X ^ k * B = B * x ^ k := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih => rw [pow_succ', Matrix.mul_assoc, ih, ← Matrix.mul_assoc, h, Matrix.mul_assoc, ← pow_succ']
+  have h1 := (exp_hasSum X).mul_right_matrix B
+  have h2 := (exp_hasSum x).mul_left_matrix B
+  refine h1.unique ?_
+  convert h2 using 2 with k
+  rw [Matrix.smul_mul, Matrix.mul_smul, hp]
+
+lemma tensorPow_exp (N : ℕ) (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    ShadowTomography.UpperBound.tensorPow (NormedSpace.exp A) N = NormedSpace.exp (SS N A) := by
+  have h1 : ShadowTomography.UpperBound.tensorPow (NormedSpace.exp A) N
+      = TTh N (fun _ => NormedSpace.exp A) := rfl
+  have h2 := congrArg (TTh N) (Finset.noncommProd_mulSingle (fun _ : Fin N => NormedSpace.exp A))
+  rw [h1]
+  refine h2.symm.trans ?_
+  refine (Finset.map_noncommProd _ _ _ (TTh N)).trans ?_
+  unfold SS
+  rw [Matrix.exp_sum_of_commute]
+  · refine Finset.noncommProd_congr rfl ?_ _
+    intro k _
+    rw [← siteHom_exp, siteOp_eq]; rfl
+  · intro k _ l _ hkl
+    exact siteOp_comm hkl A A
+
+end QubitPhaseEst
+
+namespace QubitPhaseEst
+
+noncomputable def jy1 : Matrix (Fin 2) (Fin 2) ℂ := (1 / (2 * Complex.I)) • (sigmaPlus - sigmaPlusᴴ)
+
+noncomputable def totalJy (N : ℕ) : Matrix (Qb N) (Qb N) ℂ :=
+  (1 / (2 * Complex.I)) • (totalJplus N - (totalJplus N)ᴴ)
+
+lemma totalJy_eq (N : ℕ) : totalJy N = SS N jy1 := by
+  unfold totalJy jy1
+  rw [SS_smul, SS_sub, ← SS_ct, totalJplus_eq]
+
+lemma exp_z (ψ : ℝ) : NormedSpace.exp ((-(ψ : ℂ) * Complex.I) • ((1/2 : ℂ) • BBPSSW.Distill.pauli .z)) =
+    Matrix.diagonal ![Complex.exp (-((ψ/2 : ℝ) : ℂ) * Complex.I), Complex.exp (((ψ/2 : ℝ) : ℂ) * Complex.I)] := by
+  have : (-(ψ : ℂ) * Complex.I) • ((1/2 : ℂ) • BBPSSW.Distill.pauli .z) =
+      Matrix.diagonal ![-((ψ/2 : ℝ) : ℂ) * Complex.I, ((ψ/2 : ℝ) : ℂ) * Complex.I] := by
+    ext i j; fin_cases i <;> fin_cases j <;> simp [BBPSSW.Distill.pauli] <;> ring
+  rw [this, Matrix.exp_diagonal]
+  congr 1
+  ext i
+  rw [Pi.coe_exp, ← Complex.exp_eq_exp_ℂ]
+  fin_cases i <;> rfl
+
+lemma exp_y (θ : ℝ) : NormedSpace.exp ((((-θ : ℝ) : ℂ) * Complex.I) • jy1) =
+    !![((Real.cos (θ/2) : ℝ) : ℂ), -((Real.sin (θ/2) : ℝ) : ℂ); ((Real.sin (θ/2) : ℝ) : ℂ), ((Real.cos (θ/2) : ℝ) : ℂ)] := by
+  set V : Matrix (Fin 2) (Fin 2) ℂ := !![1, 1; Complex.I, -Complex.I]
+  set V' : Matrix (Fin 2) (Fin 2) ℂ := !![1/2, -Complex.I/2; 1/2, Complex.I/2]
+  have hVV : V * V' = 1 := by
+    ext i j; fin_cases i <;> fin_cases j <;> simp [V, V', Matrix.mul_apply, Fin.sum_univ_two] <;>
+      ring_nf <;> simp [Complex.I_sq] <;> norm_num
+  have h := exp_intertwine ((((-θ : ℝ) : ℂ) * Complex.I) • jy1)
+    (Matrix.diagonal ![-((θ/2 : ℝ) : ℂ) * Complex.I, ((θ/2 : ℝ) : ℂ) * Complex.I]) V (by
+      have hI : (Complex.I)⁻¹ = -Complex.I := Complex.inv_I
+      ext i j; fin_cases i <;> fin_cases j <;>
+        simp [V, jy1, sigmaPlus, Matrix.mul_apply, Fin.sum_univ_two] <;> ring_nf <;>
+        simp [Complex.I_sq] <;> ring_nf <;> simp [Complex.I_sq] <;> ring_nf)
+  have h2 := congrArg (· * V') h
+  simp only [Matrix.mul_assoc, hVV, Matrix.mul_one] at h2
+  rw [h2, Matrix.exp_diagonal]
+  have e1 : (NormedSpace.exp ![-((θ/2 : ℝ) : ℂ) * Complex.I, ((θ/2 : ℝ) : ℂ) * Complex.I] : Fin 2 → ℂ) =
+      ![((Real.cos (θ/2) : ℝ) : ℂ) - ((Real.sin (θ/2) : ℝ) : ℂ) * Complex.I,
+        ((Real.cos (θ/2) : ℝ) : ℂ) + ((Real.sin (θ/2) : ℝ) : ℂ) * Complex.I] := by
+    ext i
+    rw [Pi.coe_exp, ← Complex.exp_eq_exp_ℂ, Complex.ofReal_cos, Complex.ofReal_sin]
+    fin_cases i
+    · show Complex.exp (-((θ/2 : ℝ) : ℂ) * Complex.I) = Complex.cos _ - Complex.sin _ * _
+      rw [Complex.exp_mul_I, Complex.cos_neg, Complex.sin_neg]; ring
+    · show Complex.exp (((θ/2 : ℝ) : ℂ) * Complex.I) = Complex.cos _ + Complex.sin _ * _
+      rw [Complex.exp_mul_I]
+  rw [e1]
+  generalize ((Real.cos (θ/2) : ℝ) : ℂ) = c
+  generalize ((Real.sin (θ/2) : ℝ) : ℂ) = s
+  ext i j; fin_cases i <;> fin_cases j <;>
+    simp [V, V', Matrix.mul_apply, Fin.sum_univ_two] <;> ring_nf <;> simp [Complex.I_sq] <;> ring_nf
+
+noncomputable def u1 (θ ψ : ℝ) : Matrix (Fin 2) (Fin 2) ℂ :=
+  NormedSpace.exp ((-(ψ : ℂ) * Complex.I) • ((1/2 : ℂ) • BBPSSW.Distill.pauli .z)) *
+    NormedSpace.exp ((((-θ : ℝ) : ℂ) * Complex.I) • jy1)
+
+lemma bloch_decomp (r θ ψ : ℝ) : blochState (blochVec r θ ψ) =
+    u1 θ ψ * Matrix.diagonal ![(rPlus r : ℂ), (rMinus r : ℂ)] * (u1 θ ψ)ᴴ := by
+  unfold u1
+  rw [exp_z, exp_y]
+  have hc : Real.cos θ = Real.cos (θ/2) ^ 2 - Real.sin (θ/2) ^ 2 := by
+    rw [← Real.cos_two_mul']; congr 1; ring
+  have hs : Real.sin θ = 2 * Real.sin (θ/2) * Real.cos (θ/2) := by
+    rw [← Real.sin_two_mul]; congr 1; ring
+  have hc' : Real.cos ψ = Real.cos (ψ/2) ^ 2 - Real.sin (ψ/2) ^ 2 := by
+    rw [← Real.cos_two_mul']; congr 1; ring
+  have hs' : Real.sin ψ = 2 * Real.sin (ψ/2) * Real.cos (ψ/2) := by
+    rw [← Real.sin_two_mul]; congr 1; ring
+  have e1 : Complex.exp (-((ψ/2 : ℝ) : ℂ) * Complex.I) = ((Real.cos (ψ/2) : ℝ) : ℂ) - ((Real.sin (ψ/2) : ℝ) : ℂ) * Complex.I := by
+    rw [Complex.exp_mul_I, Complex.cos_neg, Complex.sin_neg, Complex.ofReal_cos, Complex.ofReal_sin]; ring
+  have e2 : Complex.exp (((ψ/2 : ℝ) : ℂ) * Complex.I) = ((Real.cos (ψ/2) : ℝ) : ℂ) + ((Real.sin (ψ/2) : ℝ) : ℂ) * Complex.I := by
+    rw [Complex.exp_mul_I, Complex.ofReal_cos, Complex.ofReal_sin]
+  rw [e1, e2]
+  have h1 := Real.sin_sq_add_cos_sq (θ/2)
+  have h2 := Real.sin_sq_add_cos_sq (ψ/2)
+  unfold blochState blochVec rPlus rMinus
+  rw [hc, hs, hc', hs']
+  generalize Real.cos (θ/2) = c at *
+  generalize Real.sin (θ/2) = s at *
+  generalize Real.cos (ψ/2) = c' at *
+  generalize Real.sin (ψ/2) = s' at *
+  have h1C : (s : ℂ)^2 + (c : ℂ)^2 = 1 := by exact_mod_cast h1
+  have h2C : (s' : ℂ)^2 + (c' : ℂ)^2 = 1 := by exact_mod_cast h2
+  have hI : Complex.I ^ 2 = -1 := Complex.I_sq
+  ext i j; fin_cases i <;> fin_cases j <;>
+    simp [BBPSSW.Distill.pauli, Matrix.mul_apply, Fin.sum_univ_two, Matrix.vecMul, Matrix.diagonal_apply]
+  · linear_combination (-((c:ℂ)^2*(1+r)/2 + (s:ℂ)^2*(1-r)/2)) * h2C - (1/2) * h1C + (s':ℂ)^2 * ((c:ℂ)^2*(1+r)/2 + (s:ℂ)^2*(1-r)/2) * hI
+  · linear_combination (-(r:ℂ) * s * c * s'^2) * hI
+  · linear_combination (-(r:ℂ) * s * c * s'^2) * hI
+  · linear_combination (-((s:ℂ)^2*(1+r)/2 + (c:ℂ)^2*(1-r)/2)) * h2C - (1/2) * h1C + (s':ℂ)^2 * ((s:ℂ)^2*(1+r)/2 + (c:ℂ)^2*(1-r)/2) * hI
+
+lemma tensorPow_mul {N : ℕ} (A B : Matrix (Fin 2) (Fin 2) ℂ) :
+    ShadowTomography.UpperBound.tensorPow (A * B) N =
+      ShadowTomography.UpperBound.tensorPow A N * ShadowTomography.UpperBound.tensorPow B N :=
+  TT_mul (fun _ => A) (fun _ => B)
+
+lemma tensorPow_ct {N : ℕ} (A : Matrix (Fin 2) (Fin 2) ℂ) :
+    ShadowTomography.UpperBound.tensorPow Aᴴ N = (ShadowTomography.UpperBound.tensorPow A N)ᴴ := by
+  ext x y
+  simp [ShadowTomography.UpperBound.tensorPow, Matrix.conjTranspose_apply]
+
+noncomputable def qD (N : ℕ) (q : ℝ) : Matrix (Qb N) (Qb N) ℂ :=
+  Matrix.diagonal fun x => ((q ^ mz x : ℝ) : ℂ)
+
+lemma tensorPow_diag (N : ℕ) (a b : ℝ) (ha : 0 < a) (hb : 0 < b) :
+    ShadowTomography.UpperBound.tensorPow (Matrix.diagonal ![(a : ℂ), (b : ℂ)]) N =
+      (((a * b) ^ ((N : ℝ) / 2) : ℝ) : ℂ) • qD N (a / b) := by
+  have hab : 0 < a * b := mul_pos ha hb
+  have hq : 0 < a / b := div_pos ha hb
+  have h0 : (a * b) ^ (1/2 : ℝ) * (a / b) ^ (1/2 : ℝ) = a := by
+    rw [← Real.mul_rpow hab.le hq.le, show a * b * (a / b) = a ^ 2 by field_simp, ← Real.sqrt_eq_rpow,
+      Real.sqrt_sq ha.le]
+  have h1 : (a * b) ^ (1/2 : ℝ) * (a / b) ^ (-1/2 : ℝ) = b := by
+    rw [show (-1/2 : ℝ) = -(1/2) by norm_num, Real.rpow_neg hq.le, ← Real.inv_rpow hq.le,
+      ← Real.mul_rpow hab.le (inv_pos.mpr hq).le, show a * b * (a / b)⁻¹ = b ^ 2 by field_simp, ← Real.sqrt_eq_rpow,
+      Real.sqrt_sq hb.le]
+  ext x y
+  by_cases h : x = y
+  · subst h
+    simp only [ShadowTomography.UpperBound.tensorPow, Matrix.diagonal_apply_eq, qD, Matrix.smul_apply, smul_eq_mul]
+    rw [mz, Real.rpow_sum_of_pos hq, show (N : ℝ) / 2 = ∑ _j : Fin N, (1/2 : ℝ) by simp [div_eq_mul_inv],
+      Real.rpow_sum_of_pos hab, ← Complex.ofReal_mul, ← Finset.prod_mul_distrib, Complex.ofReal_prod]
+    refine Finset.prod_congr rfl fun j _ => ?_
+    generalize x j = i
+    fin_cases i
+    · simp only [Fin.zero_eta, if_true]; rw [h0]; rfl
+    · simp only [Fin.mk_one, Fin.isValue, one_ne_zero, if_false]; rw [h1]; rfl
+  · obtain ⟨j, hj⟩ := Function.ne_iff.mp h
+    simp only [ShadowTomography.UpperBound.tensorPow, qD, Matrix.smul_apply, Matrix.diagonal_apply_ne _ h, smul_zero]
+    exact Finset.prod_eq_zero (Finset.mem_univ j) (by rw [Matrix.diagonal_apply_ne _ hj])
+
+noncomputable def UU (N : ℕ) (θ ψ : ℝ) : Matrix (Qb N) (Qb N) ℂ :=
+  NormedSpace.exp ((-(ψ : ℂ) * Complex.I) • totalJz N) *
+    NormedSpace.exp ((((-θ : ℝ) : ℂ) * Complex.I) • totalJy N)
+
+lemma R_decomp (N : ℕ) (r θ ψ : ℝ) (h0 : 0 ≤ r) (h1 : r < 1) :
+    ShadowTomography.UpperBound.tensorPow (blochState (blochVec r θ ψ)) N =
+      (((rPlus r * rMinus r) ^ ((N : ℝ) / 2) : ℝ) : ℂ) •
+        (UU N θ ψ * qD N (rPlus r / rMinus r) * (UU N θ ψ)ᴴ) := by
+  have hU : ShadowTomography.UpperBound.tensorPow (u1 θ ψ) N = UU N θ ψ := by
+    unfold u1 UU
+    rw [tensorPow_mul, tensorPow_exp, tensorPow_exp, SS_smul N _ ((1/2 : ℂ) • BBPSSW.Distill.pauli .z), SS_smul N _ jy1,
+      ← totalJz_eq, ← totalJy_eq]
+  rw [bloch_decomp, tensorPow_mul, tensorPow_mul, tensorPow_ct, hU,
+    tensorPow_diag N _ _ (by unfold rPlus; linarith) (by unfold rMinus; linarith)]
+  rw [Matrix.mul_smul, Matrix.smul_mul]
+
+end QubitPhaseEst
+
+namespace QubitPhaseEst
+
+lemma ip_adj {m n : Type*} [Fintype m] [Fintype n] (A : Matrix m n ℂ) (u : n → ℂ) (v : m → ℂ) :
+    star (A *ᵥ u) ⬝ᵥ v = star u ⬝ᵥ (Aᴴ *ᵥ v) := by
+  rw [Matrix.star_mulVec, Matrix.dotProduct_mulVec]
+
+lemma ip_orth {n : Type*} [Fintype n] (A : Matrix n n ℂ) (hA : Aᴴ = A) (a b : ℝ) (u v : n → ℂ)
+    (hu : A *ᵥ u = (a : ℂ) • u) (hv : A *ᵥ v = (b : ℂ) • v) (hne : a ≠ b) : star u ⬝ᵥ v = 0 := by
+  have h := ip_adj A u v
+  rw [hA, hu, hv, star_smul, smul_dotProduct, dotProduct_smul] at h
+  have h2 : ((a : ℂ) - (b : ℂ)) * (star u ⬝ᵥ v) = 0 := by
+    have : star (a : ℂ) = (a : ℂ) := Complex.conj_ofReal a
+    rw [this, smul_eq_mul, smul_eq_mul] at h
+    rw [sub_mul, h, sub_self]
+  rcases mul_eq_zero.mp h2 with h3 | h3
+  · exact absurd (by exact_mod_cast sub_eq_zero.mp h3) hne
+  · exact h3
+
+lemma lc_sq (n i : ℕ) (h : i ≤ n) : ladderCoeff n (i+1) ^ 2 = ((i : ℝ) + 1) * ((n : ℝ) - i) := by
+  have h' : (i : ℝ) ≤ n := by exact_mod_cast h
+  have e : ((n : ℝ) / 2) * ((n : ℝ) / 2 + 1) - spinM n (i+1) * (spinM n (i+1) + 1) = ((i : ℝ) + 1) * ((n : ℝ) - i) := by
+    unfold spinM; push_cast; ring
+  unfold ladderCoeff
+  rw [e, Real.sq_sqrt (mul_nonneg (by positivity) (by linarith))]
+
+lemma lc_pos (n i : ℕ) (h : i < n) : 0 < ladderCoeff n (i+1) := by
+  have h' : (i : ℝ) < n := by exact_mod_cast h
+  have h1 := lc_sq n i h.le
+  have h2 : 0 ≤ ladderCoeff n (i+1) := Real.sqrt_nonneg _
+  have h3 : 0 < ((i : ℝ) + 1) * ((n : ℝ) - i) := mul_pos (by positivity) (by linarith)
+  rcases h2.eq_or_lt with h4 | h4
+  · rw [← h1, ← h4] at h3; norm_num at h3
+  · exact h4
+
+/-- the lowering ladder -/
+noncomputable def lad {N : ℕ} (n : ℕ) (v : Qb N → ℂ) : ℕ → (Qb N → ℂ)
+  | 0 => v
+  | i+1 => ((ladderCoeff n (i+1) : ℂ)⁻¹) • ((totalJplus N)ᴴ *ᵥ lad n v i)
+
+lemma lad_z {N : ℕ} (n : ℕ) (v : Qb N → ℂ) (hz : totalJz N *ᵥ v = (((n : ℝ) / 2 : ℝ) : ℂ) • v) :
+    ∀ i, totalJz N *ᵥ lad n v i = ((spinM n i : ℝ) : ℂ) • lad n v i := by
+  intro i
+  induction i with
+  | zero => simpa [lad, spinM] using hz
+  | succ i ih =>
+    simp only [lad]
+    rw [Matrix.mulVec_smul, Matrix.mulVec_mulVec, comm_zm, Matrix.sub_mulVec, ← Matrix.mulVec_mulVec, ih,
+      Matrix.mulVec_smul, smul_comm (((spinM n (i+1) : ℝ) : ℂ))]
+    congr 1
+    have : ((spinM n (i+1) : ℝ) : ℂ) = ((spinM n i : ℝ) : ℂ) - 1 := by unfold spinM; push_cast; ring
+    rw [this, sub_smul, one_smul]
+
+lemma lad_step {N : ℕ} (n : ℕ) (v : Qb N → ℂ) (hz : totalJz N *ᵥ v = (((n : ℝ) / 2 : ℝ) : ℂ) • v) (i : ℕ)
+    (hi : i < n)
+    (h : (totalJplus N)ᴴ *ᵥ (totalJplus N *ᵥ lad n v i) = (((i : ℝ) * ((n : ℝ) - i + 1) : ℝ) : ℂ) • lad n v i) :
+    totalJplus N *ᵥ lad n v (i+1) = ((ladderCoeff n (i+1) : ℝ) : ℂ) • lad n v i := by
+  have hc := lc_pos n i hi
+  have hcC : ((ladderCoeff n (i+1) : ℝ) : ℂ) ≠ 0 := by exact_mod_cast hc.ne'
+  simp only [lad]
+  rw [Matrix.mulVec_smul, Matrix.mulVec_mulVec, comm_pm, Matrix.add_mulVec, ← Matrix.mulVec_mulVec, h,
+    Matrix.smul_mulVec, lad_z n v hz, smul_smul, ← add_smul, smul_smul]
+  congr 1
+  have h1 := lc_sq n i hi.le
+  have h2 : ((ladderCoeff n (i+1) : ℝ) : ℂ) ^ 2 = ((i : ℂ) + 1) * ((n : ℂ) - i) := by exact_mod_cast h1
+  rw [inv_mul_eq_iff_eq_mul₀ hcC, ← pow_two, h2]
+  unfold spinM; push_cast; ring
+
+lemma lad_mp {N : ℕ} (n : ℕ) (v : Qb N → ℂ) (hz : totalJz N *ᵥ v = (((n : ℝ) / 2 : ℝ) : ℂ) • v)
+    (hp : totalJplus N *ᵥ v = 0) : ∀ i ≤ n,
+    (totalJplus N)ᴴ *ᵥ (totalJplus N *ᵥ lad n v i) = (((i : ℝ) * ((n : ℝ) - i + 1) : ℝ) : ℂ) • lad n v i := by
+  intro i
+  induction i with
+  | zero => intro _; simp [lad, hp]
+  | succ i ih =>
+    intro hi
+    have hi' : i < n := hi
+    have hc := lc_pos n i hi'
+    have hcC : ((ladderCoeff n (i+1) : ℝ) : ℂ) ≠ 0 := by exact_mod_cast hc.ne'
+    rw [lad_step n v hz i hi' (ih hi'.le), Matrix.mulVec_smul]
+    simp only [lad]
+    rw [smul_smul]
+    congr 1
+    have h2 : ((ladderCoeff n (i+1) : ℝ) : ℂ) ^ 2 = ((i : ℂ) + 1) * ((n : ℂ) - i) := by exact_mod_cast lc_sq n i hi'.le
+    rw [eq_mul_inv_iff_mul_eq₀ hcC, ← pow_two, h2]
+    push_cast; ring
+
+lemma lad_p {N : ℕ} (n : ℕ) (v : Qb N → ℂ) (hz : totalJz N *ᵥ v = (((n : ℝ) / 2 : ℝ) : ℂ) • v)
+    (hp : totalJplus N *ᵥ v = 0) (i : ℕ) (hi : i < n) :
+    totalJplus N *ᵥ lad n v (i+1) = ((ladderCoeff n (i+1) : ℝ) : ℂ) • lad n v i :=
+  lad_step n v hz i hi (lad_mp n v hz hp i hi.le)
+
+lemma lad_ip {N : ℕ} (n : ℕ) (v w : Qb N → ℂ) 
+    (hz' : totalJz N *ᵥ w = (((n : ℝ) / 2 : ℝ) : ℂ) • w)
+    (hp' : totalJplus N *ᵥ w = 0) : ∀ i ≤ n, star (lad n v i) ⬝ᵥ lad n w i = star v ⬝ᵥ w := by
+  intro i
+  induction i with
+  | zero => intro _; rfl
+  | succ i ih =>
+    intro hi
+    have hi' : i < n := hi
+    have hcC : ((ladderCoeff n (i+1) : ℝ) : ℂ) ≠ 0 := by exact_mod_cast (lc_pos n i hi').ne'
+    have e : lad n v (i+1) = ((ladderCoeff n (i+1) : ℂ)⁻¹) • ((totalJplus N)ᴴ *ᵥ lad n v i) := rfl
+    rw [e, star_smul, smul_dotProduct, ip_adj, Matrix.conjTranspose_conjTranspose, lad_p n w hz' hp' i hi',
+      dotProduct_smul, ih hi'.le, smul_smul]
+    have : star ((ladderCoeff n (i+1) : ℂ)⁻¹) = (ladderCoeff n (i+1) : ℂ)⁻¹ := by
+      rw [star_inv₀]; congr 1; exact Complex.conj_ofReal _
+    rw [this, inv_mul_cancel₀ hcC, one_smul]
+
+/-- Casimir -/
+noncomputable def Cas (N : ℕ) : Matrix (Qb N) (Qb N) ℂ :=
+  (totalJplus N)ᴴ * totalJplus N + totalJz N * totalJz N + totalJz N
+
+lemma Cas_herm (N : ℕ) : (Cas N)ᴴ = Cas N := by
+  unfold Cas
+  simp only [Matrix.conjTranspose_add, Matrix.conjTranspose_mul, Matrix.conjTranspose_conjTranspose, Jz_herm]
+
+lemma lad_cas {N : ℕ} (n : ℕ) (v : Qb N → ℂ) (hz : totalJz N *ᵥ v = (((n : ℝ) / 2 : ℝ) : ℂ) • v)
+    (hp : totalJplus N *ᵥ v = 0) (i : ℕ) (hi : i ≤ n) :
+    Cas N *ᵥ lad n v i = (((n : ℝ) / 2 * ((n : ℝ) / 2 + 1) : ℝ) : ℂ) • lad n v i := by
+  unfold Cas
+  rw [Matrix.add_mulVec, Matrix.add_mulVec, ← Matrix.mulVec_mulVec, ← Matrix.mulVec_mulVec, lad_mp n v hz hp i hi,
+    lad_z n v hz, Matrix.mulVec_smul, lad_z n v hz, smul_smul, ← add_smul, ← add_smul]
+  congr 1
+  unfold spinM; push_cast; ring
+
+/-! weights -/
+
+/-- number of ones -/
+def ones {N : ℕ} (x : Qb N) : ℕ := (Finset.univ.filter (fun k => x k ≠ 0)).card
+
+lemma mz_ones {N : ℕ} (x : Qb N) : mz x = (N : ℝ) / 2 - (ones x : ℝ) := by
+  unfold mz ones
+  have : ∀ k, (if x k = 0 then (1 / 2 : ℝ) else -1 / 2) = 1 / 2 - (if x k ≠ 0 then 1 else 0) := by
+    intro k; by_cases h : x k = 0 <;> simp [h] <;> norm_num
+  simp_rw [this]
+  rw [Finset.sum_sub_distrib]
+  rw [Finset.sum_boole]
+  simp [div_eq_mul_inv]
+
+lemma totalJz_diag (N : ℕ) : totalJz N = Matrix.diagonal fun x => ((mz x : ℝ) : ℂ) := by
+  ext x y
+  unfold totalJz
+  rw [Matrix.sum_apply]
+  by_cases h : x = y
+  · subst h
+    rw [Matrix.diagonal_apply_eq, mz, Complex.ofReal_sum]
+    refine Finset.sum_congr rfl fun k _ => ?_
+    simp only [siteOp, Matrix.smul_apply, Matrix.of_apply]
+    generalize x k = i
+    fin_cases i <;> simp [BBPSSW.Distill.pauli]; norm_num
+  · rw [Matrix.diagonal_apply_ne _ h]
+    refine Finset.sum_eq_zero fun k _ => ?_
+    simp only [siteOp, Matrix.smul_apply, Matrix.of_apply]
+    split_ifs with h1
+    · have : x k ≠ y k := by
+        intro h2; apply h; ext l; by_cases hl : l = k
+        · subst hl; rw [h2]
+        · rw [h1 l hl]
+      generalize x k = i at *
+      generalize y k = j at *
+      fin_cases i <;> fin_cases j <;> simp_all [BBPSSW.Distill.pauli]
+    · simp
+
+lemma Jplus_supp {N : ℕ} (y x : Qb N) (h : totalJplus N y x ≠ 0) : ones x = ones y + 1 := by
+  have h1 := congrFun (congrFun (comm_zp N) y) x
+  rw [totalJz_diag, Matrix.add_apply, Matrix.diagonal_mul, Matrix.mul_diagonal] at h1
+  have h2 : ((mz y : ℝ) : ℂ) - ((mz x : ℝ) : ℂ) - 1 = 0 := by
+    have : (((mz y : ℝ) : ℂ) - ((mz x : ℝ) : ℂ) - 1) * totalJplus N y x = 0 := by linear_combination h1
+    exact (mul_eq_zero.mp this).resolve_right h
+  have h3 : mz y - mz x - 1 = 0 := by exact_mod_cast h2
+  rw [mz_ones, mz_ones] at h3
+  have : (ones x : ℝ) = ones y + 1 := by linarith
+  exact_mod_cast this
+
+lemma card_ones (N k : ℕ) : Fintype.card {x : Qb N // ones x = k} = N.choose k := by
+  have h := Fintype.card_finset_len (α := Fin N) k
+  rw [Fintype.card_fin] at h
+  rw [← h]
+  refine Fintype.card_congr (Equiv.subtypeEquiv
+    { toFun := fun x => Finset.univ.filter (fun k => x k ≠ 0)
+      invFun := fun s j => if j ∈ s then 1 else 0
+      left_inv := ?_
+      right_inv := ?_ } ?_)
+  · intro x; ext j
+    by_cases h : x j = 0
+    · simp [h]
+    · have : x j = 1 := by generalize x j = i at *; fin_cases i <;> simp_all
+      simp [this]
+  · intro s; ext j; simp
+  · intro x; rfl
+
+lemma card_ones' (N k : ℕ) : N.choose k - Fintype.card {x : Qb N // ones x + 1 = k} = mult N k := by
+  unfold mult
+  split_ifs with h
+  · subst h; simp
+  · obtain ⟨m, rfl⟩ := Nat.exists_eq_succ_of_ne_zero h
+    have : Fintype.card {x : Qb N // ones x + 1 = m.succ} = Fintype.card {x : Qb N // ones x = m} :=
+      Fintype.card_congr (Equiv.subtypeEquivRight fun x => by simp)
+    rw [this, card_ones]; rfl
+
+lemma sum_supp {α : Type*} [Fintype α] (p : α → Prop) [DecidablePred p] (F : α → ℂ) (h : ∀ x, ¬ p x → F x = 0) :
+    ∑ x, F x = ∑ x : {x // p x}, F x := by
+  rw [← Finset.sum_subtype (Finset.univ.filter p) (by simp) F, Finset.sum_filter_of_ne]
+  intro x _ hx
+  by_contra h'
+  exact hx (h x h')
+
+lemma exists_hw (N k : ℕ) : ∃ v : Fin (mult N k) → Qb N → ℂ,
+    (∀ α β, star (v α) ⬝ᵥ v β = if α = β then 1 else 0) ∧ (∀ α, totalJplus N *ᵥ v α = 0) ∧
+    ∀ α, totalJz N *ᵥ v α = (((N : ℝ) / 2 - k : ℝ) : ℂ) • v α := by
+  classical
+  let M : Matrix {x : Qb N // ones x + 1 = k} {x : Qb N // ones x = k} ℂ := fun y x => totalJplus N y x
+  let L : EuclideanSpace ℂ {x : Qb N // ones x = k} →ₗ[ℂ] ({x : Qb N // ones x + 1 = k} → ℂ) :=
+    M.mulVecLin ∘ₗ (WithLp.linearEquiv 2 ℂ ({x : Qb N // ones x = k} → ℂ)).toLinearMap
+  have hd : mult N k ≤ Module.finrank ℂ (LinearMap.ker L) := by
+    have h1 := LinearMap.finrank_range_add_finrank_ker L
+    have h2 : Module.finrank ℂ (LinearMap.range L) ≤ Fintype.card {x : Qb N // ones x + 1 = k} := by
+      refine (Submodule.finrank_le _).trans ?_
+      rw [Module.finrank_fintype_fun_eq_card]
+    rw [finrank_euclideanSpace, card_ones] at h1
+    rw [← card_ones']; omega
+  let B := stdOrthonormalBasis ℂ (LinearMap.ker L)
+  let e : Fin (mult N k) → Fin (Module.finrank ℂ (LinearMap.ker L)) := Fin.castLE hd
+  let v : Fin (mult N k) → Qb N → ℂ := fun α x =>
+    if h : ones x = k then ((B (e α) : EuclideanSpace ℂ {x : Qb N // ones x = k})) ⟨x, h⟩ else 0
+  have hv0 : ∀ α x, ones x ≠ k → v α x = 0 := fun α x h => dif_neg h
+  have hv1 : ∀ α (x : {x : Qb N // ones x = k}), v α x = ((B (e α) : EuclideanSpace ℂ {x : Qb N // ones x = k})) x :=
+    fun α x => dif_pos x.2
+  refine ⟨v, ?_, ?_, ?_⟩
+  · intro α β
+    have h1 := orthonormal_iff_ite.mp B.orthonormal (e α) (e β)
+    rw [Submodule.coe_inner, PiLp.inner_apply] at h1
+    have h2 : (e α = e β) ↔ α = β := (Fin.castLE_injective hd).eq_iff
+    simp only [h2] at h1
+    rw [← h1]
+    unfold dotProduct
+    rw [sum_supp (fun x => ones x = k) _ (fun x hx => by rw [hv0 β x hx, mul_zero])]
+    refine Finset.sum_congr rfl fun x _ => ?_
+    rw [Pi.star_apply, hv1, hv1]
+    simp [mul_comm]
+  · intro α
+    ext y
+    show ∑ x, totalJplus N y x * v α x = 0
+    rw [sum_supp (fun x => ones x = k) _ (fun x hx => by rw [hv0 α x hx, mul_zero])]
+    by_cases hy : ones y + 1 = k
+    · have h1 : L (B (e α)) = 0 := (B (e α)).2
+      have h2 := congrFun h1 ⟨y, hy⟩
+      refine Eq.trans ?_ h2
+      refine Finset.sum_congr rfl fun x _ => ?_
+      rw [hv1]; rfl
+    · refine Finset.sum_eq_zero fun x _ => ?_
+      have : totalJplus N y x = 0 := by
+        by_contra h
+        exact hy ((Jplus_supp y x h).symm.trans x.2)
+      rw [this, zero_mul]
+  · intro α
+    ext x
+    rw [totalJz_diag, Matrix.mulVec_diagonal, Pi.smul_apply, smul_eq_mul]
+    by_cases hx : ones x = k
+    · rw [mz_ones, hx]
+    · rw [hv0 α x hx]; simp
+
+theorem exists_basis (N : ℕ) : ∃ b : SpinIdx N → Qb N → ℂ, IsStandardBasis b := by
+  choose v h1 h2 h3 using exists_hw N
+  have hk : ∀ k : Fin (N / 2 + 1), 2 * (k : ℕ) ≤ N := fun k => by have := k.2; omega
+  have hz : ∀ (k : Fin (N / 2 + 1)) α, totalJz N *ᵥ v k α = ((((N - 2 * (k : ℕ) : ℕ) : ℝ) / 2 : ℝ) : ℂ) • v k α := by
+    intro k α
+    rw [h3, Nat.cast_sub (hk k)]; congr 2; push_cast; ring
+  refine ⟨fun s => lad (N - 2 * (s.1 : ℕ)) (v s.1 s.2.2) s.2.1, ?_, ?_, ?_, ?_⟩
+  · rintro ⟨k, i, α⟩ ⟨k', i', α'⟩
+    dsimp only
+    by_cases hkk : k = k'
+    · subst hkk
+      by_cases hii : i = i'
+      · subst hii
+        rw [lad_ip _ _ _ (hz k α') (h2 k α') i (by omega), h1]
+        by_cases hα : α = α' <;> simp [hα]
+      · rw [if_neg (by intro h; simp at h; exact hii h.1)]
+        refine ip_orth (totalJz N) (Jz_herm N) _ _ _ _ (lad_z _ _ (hz k α) i) (lad_z _ _ (hz k α') i') ?_
+        unfold spinM
+        intro h
+        apply hii; ext
+        have : (i : ℝ) = (i' : ℝ) := by linarith
+        exact_mod_cast this
+    · rw [if_neg (by intro h; exact hkk (congrArg Sigma.fst h))]
+      refine ip_orth (Cas N) (Cas_herm N) _ _ _ _ (lad_cas _ _ (hz k α) (h2 k α) i (by omega))
+        (lad_cas _ _ (hz k' α') (h2 k' α') i' (by omega)) ?_
+      intro h
+      have h4 : (((N - 2 * (k : ℕ) : ℕ) : ℝ) - ((N - 2 * (k' : ℕ) : ℕ) : ℝ)) *
+        (((N - 2 * (k : ℕ) : ℕ) : ℝ) + ((N - 2 * (k' : ℕ) : ℕ) : ℝ) + 2) = 0 := by nlinarith
+      have h5 : (((N - 2 * (k : ℕ) : ℕ) : ℝ) + ((N - 2 * (k' : ℕ) : ℕ) : ℝ) + 2) ≠ 0 := by positivity
+      have h6 := (mul_eq_zero.mp h4).resolve_right h5
+      have h7 : N - 2 * (k : ℕ) = N - 2 * (k' : ℕ) := by exact_mod_cast sub_eq_zero.mp h6
+      have := hk k; have := hk k'
+      apply hkk; ext; omega
+  · rintro ⟨k, i, α⟩
+    exact lad_z _ _ (hz k α) i
+  · intro k α i
+    exact lad_p _ _ (hz k α) (h2 k α) i i.2
+  · intro k α
+    exact h2 k α
+
+end QubitPhaseEst
+
+namespace QubitPhaseEst
+
+lemma mult_succ (N K : ℕ) (h : K + 1 ≤ N / 2) : mult N (K+1) + N.choose K = N.choose (K+1) := by
+  have h1 : N.choose K ≤ N.choose (K+1) := Nat.choose_le_succ_of_lt_half_left (by omega)
+  unfold mult
+  rw [if_neg (Nat.succ_ne_zero K), Nat.add_sub_cancel]; omega
+
+lemma abel_sum (N : ℕ) : ∀ K, K ≤ N / 2 →
+    ∑ k ∈ Finset.range (K+1), (N - 2 * k + 1) * mult N k =
+      (N - 2 * K + 1) * N.choose K + 2 * ∑ k ∈ Finset.range K, N.choose k := by
+  intro K
+  induction K with
+  | zero => intro _; simp [mult]
+  | succ K ih =>
+    intro h
+    rw [Finset.sum_range_succ, ih (by omega), Finset.sum_range_succ (fun k => N.choose k) K, ← mult_succ N K h]
+    obtain ⟨d, hd⟩ : ∃ d, N = 2 * K + 2 + d := ⟨N - (2 * K + 2), by omega⟩
+    have e1 : N - 2 * K + 1 = d + 3 := by omega
+    have e2 : N - 2 * (K+1) + 1 = d + 1 := by omega
+    rw [e1, e2]; ring
+
+lemma sum_even (K : ℕ) : (2 * K).choose K + 2 * ∑ k ∈ Finset.range K, (2 * K).choose k = 4 ^ K := by
+  rw [← Nat.sum_range_choose_halfway K, Finset.sum_range_succ']
+  simp_rw [Nat.choose_succ_succ]
+  rw [Finset.sum_add_distrib]
+  have h1 := Finset.sum_range_succ' (fun k => (2 * K).choose k) K
+  have h2 := Finset.sum_range_succ (fun k => (2 * K).choose k) K
+  simp only [Nat.choose_zero_right, Nat.succ_eq_add_one] at *
+  omega
+
+lemma card_SpinIdx (N : ℕ) : Fintype.card (SpinIdx N) = 2 ^ N := by
+  rw [Fintype.card_sigma]
+  simp only [Fintype.card_prod, Fintype.card_fin]
+  rw [Fin.sum_univ_eq_sum_range (fun k => (N - 2 * k + 1) * mult N k) (N / 2 + 1), abel_sum N _ le_rfl]
+  rcases Nat.even_or_odd' N with ⟨K, rfl | rfl⟩
+  · rw [Nat.mul_div_cancel_left K (by norm_num), Nat.sub_self, zero_add, one_mul, sum_even, pow_mul]; norm_num
+  · have e : (2 * K + 1) / 2 = K := by omega
+    have e2 : 2 * K + 1 - 2 * K + 1 = 2 := by omega
+    have h := Nat.sum_range_choose_halfway K
+    rw [Finset.sum_range_succ] at h
+    rw [e, e2, pow_succ, pow_mul]
+    norm_num
+    omega
+
+/-- block columns -/
+def WW {N : ℕ} (b : SpinIdx N → Qb N → ℂ) (k : Fin (N / 2 + 1)) (α : Fin (mult N k)) :
+    Matrix (Qb N) (Fin (N - 2 * (k : ℕ) + 1)) ℂ := fun x i => b ⟨k, (i, α)⟩ x
+
+lemma braket_eq {N : ℕ} (b : SpinIdx N → Qb N → ℂ) (A : Matrix (Qb N) (Qb N) ℂ) (k k' : Fin (N / 2 + 1))
+    (α : Fin (mult N k)) (α' : Fin (mult N k')) (i : Fin (N - 2 * (k : ℕ) + 1)) (i' : Fin (N - 2 * (k' : ℕ) + 1)) :
+    braket (b ⟨k', (i', α')⟩) A (b ⟨k, (i, α)⟩) = ((WW b k' α')ᴴ * (A * WW b k α)) i' i := rfl
+
+lemma W_same {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (k : Fin (N / 2 + 1))
+    (α : Fin (mult N k)) : (WW b k α)ᴴ * WW b k α = 1 := by
+  ext i j
+  refine (hb.orthonormal ⟨k, (i, α)⟩ ⟨k, (j, α)⟩).trans ?_
+  rw [Matrix.one_apply]
+  by_cases h : i = j <;> simp [h]
+
+lemma W_ne {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (k k' : Fin (N / 2 + 1))
+    (α : Fin (mult N k)) (α' : Fin (mult N k')) (h : ¬ (k = k' ∧ (α : ℕ) = (α' : ℕ))) :
+    (WW b k α)ᴴ * WW b k' α' = 0 := by
+  ext i j
+  refine (hb.orthonormal ⟨k, (i, α)⟩ ⟨k', (j, α')⟩).trans ?_
+  rw [if_neg]; rfl
+  intro h1
+  apply h
+  have h2 : k = k' := congrArg Sigma.fst h1
+  subst h2
+  simp at h1
+  exact ⟨rfl, by rw [h1.2]⟩
+
+lemma complete_entry {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (x y : Qb N) :
+    ∑ s, b s x * star (b s y) = if x = y then 1 else 0 := by
+  let B : Matrix (Qb N) (SpinIdx N) ℂ := fun x s => b s x
+  have h1 : Bᴴ * B = 1 := by
+    ext s t
+    rw [Matrix.one_apply]
+    exact hb.orthonormal s t
+  have hc : Fintype.card (SpinIdx N) = Fintype.card (Qb N) := by
+    rw [card_SpinIdx]; simp
+  have h2 : B * Bᴴ = 1 := (Matrix.mul_eq_one_comm_of_card_eq _ _ _ hc).mp h1
+  have h3 := congrFun (congrFun h2 x) y
+  rw [Matrix.one_apply] at h3
+  exact h3
+
+lemma W_complete {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) :
+    ∑ k, ∑ α, WW b k α * (WW b k α)ᴴ = 1 := by
+  ext x y
+  rw [Matrix.one_apply, ← complete_entry hb x y, Fintype.sum_sigma, Matrix.sum_apply]
+  refine Finset.sum_congr rfl fun k _ => ?_
+  rw [Matrix.sum_apply, Fintype.sum_prod_type, Finset.sum_comm]
+  rfl
+
+/-- block operators -/
+def IsBl {N : ℕ} (b : SpinIdx N → Qb N → ℂ) (A : Matrix (Qb N) (Qb N) ℂ)
+    (B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ) : Prop :=
+  ∀ k α, A * WW b k α = WW b k α * B (N - 2 * (k : ℕ))
+
+lemma sum_W {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b)
+    (F : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ) (F' : ∀ k : Fin (N / 2 + 1), Fin (mult N k) → Matrix (Fin (N - 2 * (k : ℕ) + 1)) (Fin (N - 2 * (k : ℕ) + 1)) ℂ) (k : Fin (N / 2 + 1)) (α : Fin (mult N k)) :
+    (∑ k', ∑ α', WW b k' α' * F' k' α' * (WW b k' α')ᴴ) * WW b k α = WW b k α * F' k α := by
+  rw [Matrix.sum_mul, Finset.sum_eq_single k, Matrix.sum_mul, Finset.sum_eq_single α]
+  · rw [Matrix.mul_assoc, W_same hb, Matrix.mul_one]
+  · intro α' _ h
+    rw [Matrix.mul_assoc, W_ne hb, Matrix.mul_zero]
+    intro h1; exact h (Fin.ext h1.2)
+  · simp
+  · intro k' _ h
+    rw [Matrix.sum_mul]
+    refine Finset.sum_eq_zero fun α' _ => ?_
+    rw [Matrix.mul_assoc, W_ne hb, Matrix.mul_zero]
+    intro h1; exact h h1.1
+  · simp
+
+lemma IsBl.ct {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) {A : Matrix (Qb N) (Qb N) ℂ}
+    {B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) : IsBl b Aᴴ (fun n => (B n)ᴴ) := by
+  intro k α
+  have h1 : Aᴴ = ∑ k', ∑ α', WW b k' α' * (B (N - 2 * (k' : ℕ)))ᴴ * (WW b k' α')ᴴ := by
+    calc Aᴴ = (∑ k', ∑ α', WW b k' α' * (WW b k' α')ᴴ) * Aᴴ := by rw [W_complete hb, Matrix.one_mul]
+      _ = _ := by
+        rw [Matrix.sum_mul]
+        refine Finset.sum_congr rfl fun k' _ => ?_
+        rw [Matrix.sum_mul]
+        refine Finset.sum_congr rfl fun α' _ => ?_
+        rw [Matrix.mul_assoc, ← Matrix.conjTranspose_mul, h k' α', Matrix.conjTranspose_mul, Matrix.mul_assoc]
+  rw [h1]
+  exact sum_W hb B (fun k' _ => (B (N - 2 * (k' : ℕ)))ᴴ) k α
+
+lemma IsBl.mul {N : ℕ} {b : SpinIdx N → Qb N → ℂ} {A A' : Matrix (Qb N) (Qb N) ℂ}
+    {B B' : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) (h' : IsBl b A' B') :
+    IsBl b (A * A') (fun n => B n * B' n) := by
+  intro k α
+  rw [Matrix.mul_assoc, h' k α, ← Matrix.mul_assoc, h k α, Matrix.mul_assoc]
+
+lemma IsBl.smul {N : ℕ} {b : SpinIdx N → Qb N → ℂ} {A : Matrix (Qb N) (Qb N) ℂ}
+    {B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) (c : ℂ) :
+    IsBl b (c • A) (fun n => c • B n) := by
+  intro k α
+  rw [Matrix.smul_mul, h k α, Matrix.mul_smul]
+
+lemma IsBl.sub {N : ℕ} {b : SpinIdx N → Qb N → ℂ} {A A' : Matrix (Qb N) (Qb N) ℂ}
+    {B B' : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) (h' : IsBl b A' B') :
+    IsBl b (A - A') (fun n => B n - B' n) := by
+  intro k α
+  rw [Matrix.sub_mul, h' k α, h k α, Matrix.mul_sub]
+
+lemma IsBl.exp {N : ℕ} {b : SpinIdx N → Qb N → ℂ} {A : Matrix (Qb N) (Qb N) ℂ}
+    {B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) :
+    IsBl b (NormedSpace.exp A) (fun n => NormedSpace.exp (B n)) :=
+  fun k α => exp_intertwine _ _ _ (h k α)
+
+lemma bl_Jz {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) : IsBl b (totalJz N) spinJz := by
+  intro k α
+  ext x i
+  unfold spinJz
+  rw [Matrix.mul_diagonal]
+  refine (congrFun (hb.eigen ⟨k, (i, α)⟩) x).trans ?_
+  rw [Pi.smul_apply, smul_eq_mul, mul_comm]; rfl
+
+lemma bl_Jp {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) : IsBl b (totalJplus N) spinJplus := by
+  intro k α
+  ext x i
+  rw [Matrix.mul_apply (M := WW b k α)]
+  induction i using Fin.cases with
+  | zero =>
+    refine (congrFun (hb.highest k α) x).trans ?_
+    symm
+    refine Finset.sum_eq_zero fun j _ => ?_
+    simp [spinJplus]
+  | succ i =>
+    refine (congrFun (hb.ladder k α i) x).trans ?_
+    rw [Finset.sum_eq_single i.castSucc]
+    · simp [spinJplus, WW, spinTop, mul_comm]
+    · intro j _ hj
+      have : ¬ ((j : ℕ) = (i : ℕ)) := fun h => hj (Fin.ext h)
+      simp [spinJplus, this]
+    · simp
+
+lemma supp_b {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (s : SpinIdx N) (x : Qb N)
+    (h : b s x ≠ 0) : mz x = SpinIdx.weight s := by
+  have h1 := congrFun (hb.eigen s) x
+  rw [totalJz_diag, Matrix.mulVec_diagonal, Pi.smul_apply, smul_eq_mul] at h1
+  exact_mod_cast mul_right_cancel₀ h h1
+
+lemma bl_qD {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (q : ℝ) :
+    IsBl b (qD N q) (fun n => Matrix.diagonal fun l : Fin (n+1) => ((q ^ spinM n l : ℝ) : ℂ)) := by
+  intro k α
+  ext x i
+  unfold qD
+  rw [Matrix.mul_diagonal, Matrix.diagonal_mul]
+  by_cases h : b ⟨k, (i, α)⟩ x = 0
+  · have : WW b k α x i = 0 := h
+    rw [this]; simp
+  · rw [supp_b hb _ x h, mul_comm]; rfl
+
+noncomputable def RT (θ ψ : ℝ) (n : ℕ) : Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ := spinRotZ n ψ * spinRotY n (-θ)
+
+noncomputable def RB (N : ℕ) (r θ ψ : ℝ) (n : ℕ) : Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ :=
+  (((rPlus r * rMinus r) ^ ((N : ℝ) / 2) : ℝ) : ℂ) • (RT θ ψ n *
+    Matrix.diagonal (fun l : Fin (n + 1) => (((rPlus r / rMinus r) ^ spinM n l : ℝ) : ℂ)) * (RT θ ψ n)ᴴ)
+
+lemma bl_UU {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) (θ ψ : ℝ) : IsBl b (UU N θ ψ) (RT θ ψ) :=
+  (((bl_Jz hb).smul _).exp).mul ((((bl_Jp hb).sub (IsBl.ct hb (bl_Jp hb))).smul _).smul _).exp
+
+lemma bl_R {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) {r : ℝ} (h0 : 0 ≤ r) (h1 : r < 1) (θ ψ : ℝ) :
+    IsBl b (ShadowTomography.UpperBound.tensorPow (blochState (blochVec r θ ψ)) N) (RB N r θ ψ) := by
+  rw [R_decomp N r θ ψ h0 h1]
+  exact (((bl_UU hb θ ψ).mul (bl_qD hb _)).mul (IsBl.ct hb (bl_UU hb θ ψ))).smul _
+
+lemma bl_el {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) {A : Matrix (Qb N) (Qb N) ℂ}
+    {B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) (k : Fin (N / 2 + 1)) (α : Fin (mult N k))
+    (i' i : Fin (N - 2 * (k : ℕ) + 1)) :
+    braket (b ⟨k, (i', α)⟩) A (b ⟨k, (i, α)⟩) = B (N - 2 * (k : ℕ)) i' i := by
+  rw [braket_eq, h k α, ← Matrix.mul_assoc, W_same hb, Matrix.one_mul]
+
+lemma bl_off {N : ℕ} {b : SpinIdx N → Qb N → ℂ} (hb : IsStandardBasis b) {A : Matrix (Qb N) (Qb N) ℂ}
+    {B : ∀ n : ℕ, Matrix (Fin (n + 1)) (Fin (n + 1)) ℂ} (h : IsBl b A B) (s' s : SpinIdx N)
+    (hs : ¬ (s'.1 = s.1 ∧ (s'.2.2 : ℕ) = (s.2.2 : ℕ))) : braket (b s') A (b s) = 0 := by
+  obtain ⟨k', i', α'⟩ := s'
+  obtain ⟨k, i, α⟩ := s
+  rw [braket_eq, h k α, ← Matrix.mul_assoc, W_ne hb _ _ _ _ hs, Matrix.zero_mul]; rfl
+
+theorem eq_11_14' (N : ℕ) :
+    (∃ b : SpinIdx N → Qb N → ℂ, IsStandardBasis b) ∧
+    ∀ r θ ψ : ℝ, 0 ≤ r → r < 1 → ∀ b : SpinIdx N → Qb N → ℂ, IsStandardBasis b →
+      let R := ShadowTomography.UpperBound.tensorPow (blochState (blochVec r θ ψ)) N
+      (∀ (k : Fin (N / 2 + 1)) (α : Fin (mult N k)) (i' i : Fin (N - 2 * (k : ℕ) + 1)),
+        let T := spinRotZ (N - 2 * (k : ℕ)) ψ * spinRotY (N - 2 * (k : ℕ)) (-θ)
+        braket (b ⟨k, (i', α)⟩) R (b ⟨k, (i, α)⟩) =
+          (((rPlus r * rMinus r) ^ ((N : ℝ) / 2) : ℝ) : ℂ) *
+            (T * Matrix.diagonal (fun l : Fin (N - 2 * (k : ℕ) + 1) =>
+              (((rPlus r / rMinus r) ^ spinM (N - 2 * (k : ℕ)) l : ℝ) : ℂ)) * Tᴴ) i' i) ∧
+      (∀ s' s : SpinIdx N, ¬ (s'.1 = s.1 ∧ (s'.2.2 : ℕ) = (s.2.2 : ℕ)) →
+        braket (b s') R (b s) = 0) := by
+  refine ⟨exists_basis N, ?_⟩
+  intro r θ ψ h0 h1 b hb
+  exact ⟨fun k α i' i => bl_el hb (bl_R hb h0 h1 θ ψ) k α i' i, fun s' s hs => bl_off hb (bl_R hb h0 h1 θ ψ) s' s hs⟩
+
+end QubitPhaseEst
+
+namespace QubitPhaseEst
+
+def sgn (n : ℕ) : Fin (n + 1) → ℂ := fun i => (-1) ^ (i : ℕ)
+
+lemma sgn_sq (n : ℕ) (i : Fin (n + 1)) : sgn n i * sgn n i = 1 := by
+  unfold sgn; rw [← mul_pow]; simp
+
+lemma sgn_star (n : ℕ) (i : Fin (n + 1)) : star (sgn n i) = sgn n i := by
+  unfold sgn; simp
+
+lemma sgn_norm (n : ℕ) (i : Fin (n + 1)) : ‖sgn n i‖ = 1 := by
+  unfold sgn; simp
+
+lemma sgn_Jp (n : ℕ) (p q : Fin (n + 1)) : sgn n p * spinJplus n p q = - (spinJplus n p q * sgn n q) := by
+  unfold sgn spinJplus
+  rw [Matrix.of_apply]
+  split_ifs with h
+  · rw [← h, pow_succ]; ring
+  · simp
+
+lemma rotY_neg (n : ℕ) (θ : ℝ) (p q : Fin (n + 1)) :
+    spinRotY n (-θ) p q = sgn n p * sgn n q * spinRotY n θ p q := by
+  have h := exp_intertwine ((((-θ : ℝ) : ℂ) * Complex.I) • spinJy n) (((θ : ℂ) * Complex.I) • spinJy n)
+    (Matrix.diagonal (sgn n)) (by
+      ext p q
+      rw [Matrix.mul_diagonal, Matrix.diagonal_mul]
+      have h1 := sgn_Jp n p q
+      have h2 := congrArg star (sgn_Jp n q p)
+      rw [star_neg, star_mul', star_mul', sgn_star, sgn_star] at h2
+      simp only [spinJy, Matrix.smul_apply, Matrix.sub_apply, Matrix.conjTranspose_apply, smul_eq_mul]
+      push_cast
+      linear_combination (-(θ : ℂ) * Complex.I * (1 / (2 * Complex.I))) * h1 - (-(θ : ℂ) * Complex.I * (1 / (2 * Complex.I))) * h2)
+  have h1 := congrFun (congrFun h p) q
+  rw [Matrix.mul_diagonal, Matrix.diagonal_mul] at h1
+  have h2 := sgn_sq n q
+  unfold spinRotY
+  linear_combination sgn n q * h1 - (NormedSpace.exp ((((-θ : ℝ) : ℂ) * Complex.I) • spinJy n) p q) * h2
+
+lemma rotZ_diag (n : ℕ) (ψ : ℝ) : ∃ z : Fin (n + 1) → ℂ, (∀ i, ‖z i‖ = 1) ∧ spinRotZ n ψ = Matrix.diagonal z := by
+  refine ⟨fun i => Complex.exp (((-(ψ * spinM n i) : ℝ) : ℂ) * Complex.I), fun i => Complex.norm_exp_ofReal_mul_I _, ?_⟩
+  unfold spinRotZ spinJz
+  rw [← Matrix.diagonal_smul, Matrix.exp_diagonal]
+  congr 1
+  ext i
+  rw [Pi.coe_exp, ← Complex.exp_eq_exp_ℂ, Pi.smul_apply, smul_eq_mul]
+  congr 1; push_cast; ring
+
+lemma RB_norm (N : ℕ) {r : ℝ} (h0 : 0 ≤ r) (h1 : r < 1) (θ ψ : ℝ) (n : ℕ) (p q : Fin (n + 1)) :
+    ‖RB N r θ ψ n p q‖ = (rPlus r * rMinus r) ^ ((N : ℝ) / 2) *
+      ‖∑ l : Fin (n + 1), (((rPlus r / rMinus r) ^ spinM n l : ℝ) : ℂ) * spinRotY n θ p l * star (spinRotY n θ q l)‖ := by
+  obtain ⟨z, hz, hZ⟩ := rotZ_diag n ψ
+  have hc : 0 ≤ (rPlus r * rMinus r) ^ ((N : ℝ) / 2) :=
+    Real.rpow_nonneg (mul_nonneg (by unfold rPlus; linarith) (by unfold rMinus; linarith)) _
+  have hT : ∀ p l, RT θ ψ n p l = z p * sgn n p * sgn n l * spinRotY n θ p l := by
+    intro p l
+    unfold RT
+    rw [hZ, Matrix.diagonal_mul, rotY_neg]; ring
+  have : RB N r θ ψ n p q = (((rPlus r * rMinus r) ^ ((N : ℝ) / 2) : ℝ) : ℂ) * ((z p * sgn n p * star (z q * sgn n q)) *
+      ∑ l : Fin (n + 1), (((rPlus r / rMinus r) ^ spinM n l : ℝ) : ℂ) * spinRotY n θ p l * star (spinRotY n θ q l)) := by
+    unfold RB
+    rw [Matrix.smul_apply, smul_eq_mul, Matrix.mul_apply, Finset.mul_sum (s := Finset.univ) (a := z p * sgn n p * _)]
+    congr 1
+    refine Finset.sum_congr rfl fun l _ => ?_
+    rw [Matrix.mul_diagonal, Matrix.conjTranspose_apply, hT, hT]
+    simp only [star_mul', sgn_star]
+    linear_combination (z p * sgn n p * spinRotY n θ p l * (((rPlus r / rMinus r) ^ spinM n l : ℝ) : ℂ) * star (z q) * sgn n q * star (spinRotY n θ q l)) * sgn_sq n l
+  rw [this, norm_mul, norm_mul, norm_mul, norm_mul, norm_star, norm_mul, hz, hz, sgn_norm, sgn_norm, Complex.norm_real,
+    Real.norm_of_nonneg hc]
+  ring
+
+theorem eq_21' {N : ℕ} {r θ ψ : ℝ} (hr0 : 0 ≤ r) (hr1 : r < 1) (b : SpinIdx N → Qb N → ℂ)
+    (hb : IsStandardBasis b) :
+    let R := ShadowTomography.UpperBound.tensorPow (blochState (blochVec r θ ψ)) N
+    ∑ k, ∑ α, ∑ i, ‖braket (b (spinTop k α i)) R (b (spinBot k α i))‖ = optValue N r θ := by
+  intro R
+  unfold optValue
+  refine Finset.sum_congr rfl fun k _ => ?_
+  have h : ∀ (α : Fin (mult N k)) (i : Fin (N - 2 * (k : ℕ))), ‖braket (b (spinTop k α i)) R (b (spinBot k α i))‖ =
+      (rPlus r * rMinus r) ^ ((N : ℝ) / 2) * ‖∑ l : Fin (N - 2 * (k : ℕ) + 1),
+        (((rPlus r / rMinus r) ^ spinM (N - 2 * (k : ℕ)) l : ℝ) : ℂ) *
+          spinRotY (N - 2 * (k : ℕ)) θ i.castSucc l *
+          star (spinRotY (N - 2 * (k : ℕ)) θ i.succ l)‖ := by
+    intro α i
+    rw [← RB_norm N hr0 hr1 θ ψ]
+    exact congrArg norm (bl_el hb (bl_R hb hr0 hr1 θ ψ) k α i.castSucc i.succ)
+  simp_rw [h]
+  rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← Finset.mul_sum, mul_assoc]
+
+end QubitPhaseEst
+
+open QubitPhaseEst
+
+theorem solution {N : ℕ} {r θ ψ : ℝ} (hr0 : 0 ≤ r) (hr1 : r < 1) (b : SpinIdx N → Qb N → ℂ)
+    (hb : IsStandardBasis b) :
+    let R := ShadowTomography.UpperBound.tensorPow (blochState (blochVec r θ ψ)) N
+    ∑ k, ∑ α, ∑ i, ‖braket (b (spinTop k α i)) R (b (spinBot k α i))‖ = optValue N r θ :=
+  QubitPhaseEst.eq_21' hr0 hr1 b hb
